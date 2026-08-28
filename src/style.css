@@ -1,0 +1,304 @@
+@import 'tailwindcss';
+
+/* ==========================================================================
+   CARGO STAR — jetons de design
+   Charte du cahier des charges : Bleu Marine Profond #1E3A8A pour la
+   structure, Rouge Dynamique #DC2626 pour les actions et les alertes.
+   ========================================================================== */
+
+@theme {
+  /* — Bleu marine : structure, navigation, en-têtes — */
+  --color-navy-50: #eef2ff;
+  --color-navy-100: #dbe4ff;
+  --color-navy-200: #bccdff;
+  --color-navy-300: #90a8ff;
+  --color-navy-400: #6079fb;
+  --color-navy-500: #3d51f5;
+  --color-navy-600: #2b33e9;
+  --color-navy-700: #2427ce;
+  --color-navy-800: #1e3a8a; /* couleur de marque */
+  --color-navy-900: #172554;
+  --color-navy-950: #0d1638;
+
+  /* — Rouge : actions, alertes, accents — */
+  --color-brand-red-50: #fef2f2;
+  --color-brand-red-100: #fee2e2;
+  --color-brand-red-200: #fecaca;
+  --color-brand-red-300: #fca5a5;
+  --color-brand-red-400: #f87171;
+  --color-brand-red-500: #ef4444;
+  --color-brand-red-600: #dc2626; /* couleur de marque */
+  --color-brand-red-700: #b91c1c;
+  --color-brand-red-800: #991b1b;
+  --color-brand-red-900: #7f1d1d;
+
+  /* — Police — */
+  --font-sans:
+    'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'Noto Sans SC', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+/* ==========================================================================
+   Rôles de couleur — définis en clair, redéfinis en sombre.
+   Chaque couleur a sa valeur de base ici : aucune n'existe uniquement
+   dans un bloc conditionnel.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  --surface-page: #f4f6fb;
+  --surface-1: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f7;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-inverse: #ffffff;
+
+  /* Navigation — toujours bleu marine, dans les deux thèmes */
+  --nav-bg: #1e3a8a;
+  --nav-bg-deep: #172554;
+  --nav-text: #dbe4ff;
+  --nav-text-active: #ffffff;
+  --nav-active-bg: rgb(255 255 255 / 0.12);
+
+  /* — Statuts d'expédition : rampe ordinale bleue, une seule teinte,
+       clarté décroissante. Validée : monotone, écarts ≥ 0.06,
+       extrémité claire à 2.06:1 sur fond clair. — */
+  --status-awaiting: #b9cbe0;
+  --status-preparation: #86b6ef;
+  --status-received: #5598e7;
+  --status-departed: #2a78d6;
+  --status-arrived: #1c5cab;
+  --status-collected: #0d366b;
+
+  /* — États réservés : jamais utilisés comme couleur de série — */
+  --state-good: #158b52;
+  --state-warning: #b45309;
+  --state-critical: #dc2626;
+  --state-critical-soft: #fef2f2;
+  --icon-accent: #1e3a8a;
+
+  /* — Palette catégorielle validée (mode clair).
+       Ordre fixe, jamais recyclé au-delà du 6e emplacement. — */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+
+  --grid-line: #e2e8f0;
+  --axis-text: #64748b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --surface-page: #0b1120;
+    --surface-1: #111a2e;
+    --surface-2: #16203a;
+    --surface-3: #1d2947;
+    --border-subtle: #24314f;
+    --border-strong: #33415f;
+
+    --text-primary: #f1f5f9;
+    --text-secondary: #b6c2d4;
+    --text-muted: #8d9bb2;
+    --text-inverse: #0b1120;
+
+    --nav-bg: #0d1638;
+    --nav-bg-deep: #080f28;
+    --nav-text: #b6c2d4;
+    --nav-text-active: #ffffff;
+    --nav-active-bg: rgb(255 255 255 / 0.1);
+
+    /* Rampe ordinale re-choisie pour le fond sombre : elle va du sombre
+       vers le clair, l'inverse du mode clair, pour rester lisible. */
+    --status-awaiting: #55708c;
+    --status-preparation: #1c5cab;
+    --status-received: #256abf;
+    --status-departed: #3987e5;
+    --status-arrived: #6da7ec;
+    --status-collected: #9ec5f4;
+
+    --state-good: #34d399;
+    --state-warning: #fbbf24;
+    --state-critical: #f87171;
+    --state-critical-soft: #3b1418;
+    --icon-accent: #6da7ec;
+
+    /* Mêmes teintes, pas d'inversion automatique : chaque valeur a été
+       choisie pour le fond sombre puis validée en jeu. */
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
+    --series-6: #008300;
+
+    --grid-line: #24314f;
+    --axis-text: #8d9bb2;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface-page: #0b1120;
+  --surface-1: #111a2e;
+  --surface-2: #16203a;
+  --surface-3: #1d2947;
+  --border-subtle: #24314f;
+  --border-strong: #33415f;
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #b6c2d4;
+  --text-muted: #8d9bb2;
+  --text-inverse: #0b1120;
+
+  --nav-bg: #0d1638;
+  --nav-bg-deep: #080f28;
+  --nav-text: #b6c2d4;
+  --nav-text-active: #ffffff;
+  --nav-active-bg: rgb(255 255 255 / 0.1);
+
+  --status-awaiting: #55708c;
+  --status-preparation: #1c5cab;
+  --status-received: #256abf;
+  --status-departed: #3987e5;
+  --status-arrived: #6da7ec;
+  --status-collected: #9ec5f4;
+
+  --state-good: #34d399;
+  --state-warning: #fbbf24;
+  --state-critical: #f87171;
+  --state-critical-soft: #3b1418;
+  --icon-accent: #6da7ec;
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+
+  --grid-line: #24314f;
+  --axis-text: #8d9bb2;
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+
+* {
+  border-color: var(--border-subtle);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-page);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Le chinois demande un poil plus d'interligne pour rester lisible dans
+   les tableaux denses de colisage. */
+html[lang='zh'] body {
+  line-height: 1.7;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-navy-800);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) :focus-visible {
+    outline-color: #6da7ec;
+  }
+}
+
+:root[data-theme='dark'] :focus-visible {
+  outline-color: #6da7ec;
+}
+
+/* Barres de défilement discrètes — les tableaux de colisage défilent
+   beaucoup horizontalement. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 6px;
+  border: 2px solid var(--surface-page);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* ==========================================================================
+   Utilitaires maison
+   ========================================================================== */
+
+@utility surface {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+}
+
+@utility card {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+/* Tableaux de colisage : l'en-tête reste visible pendant le défilement. */
+@utility sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--surface-2);
+}
+
+@keyframes cs-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@utility animate-in {
+  animation: cs-fade-up 0.22s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "cargo_star",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "CARGO STAR — panneau d'administration web (back-office logistique)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "pinia": "^3.0.3",
+    "qrcode-generator": "^2.0.4",
+    "read-excel-file": "^9.3.10",
+    "vue": "^3.5.40",
+    "vue-i18n": "^11.1.14",
+    "vue-router": "^4.5.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "@vitejs/plugin-vue": "^6.0.8",
+    "tailwindcss": "^4.1.18",
+    "vite": "^8.2.0"
+  }
+}
