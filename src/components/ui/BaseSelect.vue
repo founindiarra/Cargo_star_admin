@@ -16,7 +16,7 @@ defineEmits(['update:modelValue'])
       :value="modelValue"
       :disabled="disabled"
       :aria-invalid="invalid || undefined"
-      class="h-10 w-full appearance-none rounded-lg border bg-[var(--surface-1)] pl-3 pr-9 text-sm text-[var(--text-primary)] transition-colors disabled:opacity-60"
+      class="h-11 w-full appearance-none rounded-xl border bg-[var(--surface-1)] pl-3.5 pr-9 text-sm text-[var(--text-primary)] transition-colors disabled:opacity-60"
       :style="{ borderColor: invalid ? 'var(--state-critical)' : 'var(--border-strong)' }"
       @change="$emit('update:modelValue', $event.target.value)">
       <option v-if="placeholder" value="">{{ placeholder }}</option>

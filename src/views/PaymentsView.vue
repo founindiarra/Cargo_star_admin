@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router'
 
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
+import DateRangePicker from '@/components/ui/DateRangePicker.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import PagerBar from '@/components/ui/PagerBar.vue'
 import PaymentBadge from '@/components/ui/PaymentBadge.vue'
@@ -13,6 +14,7 @@ import { AGENCIES, agencyById } from '@/data/agencies'
 import { downloadCsv, stampedName } from '@/lib/export'
 import { formatDate, formatMoney, formatNumber } from '@/lib/format'
 import { PAYMENT_METHODS, PAYMENT_STATUSES } from '@/lib/parcels'
+import { describePeriod, isWithin } from '@/lib/period'
 import { useParcelsStore } from '@/stores/parcels'
 
 /**
@@ -30,8 +32,29 @@ const filters = reactive({ query: '', payment: 'unpaid', agencyId: '' })
 const page = ref(1)
 const perPage = ref(15)
 
+/**
+ * Plage de dates.
+ *
+ * Deux dates cohabitent sur cet écran et il ne faut pas les confondre :
+ * la liste se borne sur la **date du colis**, la répartition par moyen de
+ * paiement sur la **date de l'encaissement**. C'est ce que demande chaque
+ * question : « que reste-t-il à recouvrer sur les colis de mars ? » d'un
+ * côté, « qu'a-t-on encaissé cette semaine ? » de l'autre. Chaque bloc le
+ * dit sous son titre.
+ */
+const range = ref({ from: null, to: null })
+
+function onPeriod(event) {
+  range.value = event.range
+  page.value = 1
+}
+
+const periodLabel = computed(() => describePeriod(range.value, locale.value))
+
 const results = computed(() =>
-  [...store.search(filters)].sort((a, b) => b.payment.balance - a.payment.balance),
+  [...store.search(filters)]
+    .filter((parcel) => isWithin(parcel.createdAt, range.value))
+    .sort((a, b) => b.payment.balance - a.payment.balance),
 )
 
 const paginated = computed(() =>
@@ -64,6 +87,10 @@ const byMethod = computed(() => {
 
   for (const parcel of store.visible) {
     for (const entry of parcel.payment.entries) {
+      // Ici la date qui compte est celle de l'encaissement, pas celle du
+      // colis : la caisse du jour ne contient pas ce qui a été payé hier
+      // sur un colis enregistré aujourd'hui.
+      if (!isWithin(entry.date, range.value)) continue
       totals[entry.method] = (totals[entry.method] ?? 0) + entry.amount
     }
   }
@@ -72,6 +99,11 @@ const byMethod = computed(() => {
     (row) => row.amount > 0,
   )
 })
+
+/** Total encaissé sur la période, tous moyens confondus. */
+const collectedInPeriod = computed(() =>
+  byMethod.value.reduce((sum, row) => sum + row.amount, 0),
+)
 
 function exportCsv() {
   downloadCsv(
@@ -121,6 +153,10 @@ function exportCsv() {
 
     <!-- Filtres -->
     <div class="card p-3">
+      <div class="mb-2 border-b pb-2" :style="{ borderColor: 'var(--border-subtle)' }">
+        <DateRangePicker storage-key="payments" fallback="30d" @change="onPeriod" />
+      </div>
+
       <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <div class="relative lg:col-span-2">
           <svg
@@ -135,7 +171,7 @@ function exportCsv() {
             v-model="filters.query"
             type="search"
             :placeholder="t('parcels.searchPlaceholder')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
         </div>
 
@@ -157,8 +193,18 @@ function exportCsv() {
 
     <!-- Encaissements par moyen de paiement -->
     <section v-if="byMethod.length" class="card p-4">
-      <h2 class="text-sm font-bold text-[var(--text-primary)]">{{ t('payments.byMethod') }}</h2>
-      <p class="mt-0.5 text-xs text-[var(--text-muted)]">{{ t('payments.byMethodHint') }}</p>
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-sm font-bold text-[var(--text-primary)]">{{ t('payments.byMethod') }}</h2>
+        <p class="text-sm font-bold tabular-nums text-[var(--text-primary)]">
+          {{ formatMoney(collectedInPeriod, locale) }}
+        </p>
+      </div>
+      <p class="mt-0.5 text-xs text-[var(--text-muted)]">
+        {{ t('payments.byMethodHint') }}
+        <!-- La date qui borne ce bloc n'est pas celle de la liste : le dire
+             évite qu'on additionne mentalement deux périmètres différents. -->
+        <span v-if="periodLabel"> · {{ t('payments.byMethodPeriod') }} {{ periodLabel }}</span>
+      </p>
 
       <ul class="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <li
@@ -180,8 +226,8 @@ function exportCsv() {
     <div class="card overflow-hidden">
       <EmptyState
         v-if="!results.length"
-        :title="t('common.noResults')"
-        :hint="t('payments.emptyHint')" />
+        :title="periodLabel ? t('period.empty') : t('common.noResults')"
+        :hint="periodLabel ? t('period.emptyHint') : t('payments.emptyHint')" />
 
       <template v-else>
         <div class="overflow-x-auto">

@@ -5,6 +5,20 @@
 
 const LOCALE_TAG = { fr: 'fr-FR', en: 'en-GB', zh: 'zh-CN' }
 
+/**
+ * La devise du produit : le franc CFA.
+ *
+ * CARGO STAR encaisse à Abidjan, en francs. Le code par défaut vivait ici en
+ * dollars parce que le barème d'origine y était libellé ; le laisser voudrait
+ * dire qu'un montant dont la devise n'est pas transmise s'afficherait en
+ * dollars sans que rien ne le signale — soit une facture fausse d'un facteur
+ * six cents.
+ *
+ * Le XOF ne s'écrit pas avec des centimes : un franc est la plus petite
+ * unité. `formatMoney` n'en met donc aucun par défaut.
+ */
+export const DEFAULT_CURRENCY = 'XOF'
+
 function tag(locale) {
   return LOCALE_TAG[locale] ?? 'fr-FR'
 }
@@ -21,22 +35,27 @@ export function formatNumber(value, locale = 'fr', digits = 0) {
 /**
  * Montant avec devise.
  *
- * Les totaux s'écrivent sans décimales — personne ne discute les cents sur
- * une facture de conteneur. `digits` sert aux tarifs unitaires, où 12,50 $
- * au kilo arrondi à 13 $ ne correspondrait plus à ce que l'agent a saisi.
+ * Les totaux s'écrivent sans décimales — personne ne discute les centimes sur
+ * une facture de conteneur, et le franc CFA n'en a pas. `digits` sert aux
+ * tarifs unitaires libellés dans une devise qui, elle, en a : 12,50 $ au kilo
+ * arrondi à 13 $ ne correspondrait plus à ce que l'agent a saisi.
+ *
+ * Une devise nulle ou vide retombe sur le franc CFA plutôt que de faire
+ * échouer `Intl` : un colis dont la devise manque doit s'afficher, quitte à
+ * afficher la devise de la maison.
  */
-export function formatMoney(value, locale = 'fr', currency = 'USD', digits = 0) {
+export function formatMoney(value, locale = 'fr', currency = DEFAULT_CURRENCY, digits = 0) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
   return new Intl.NumberFormat(tag(locale), {
     style: 'currency',
-    currency,
+    currency: currency || DEFAULT_CURRENCY,
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(Number(value))
 }
 
 /** Tarif unitaire : décimales conservées seulement si le tarif en a. */
-export function formatRate(value, locale = 'fr', currency = 'USD') {
+export function formatRate(value, locale = 'fr', currency = DEFAULT_CURRENCY) {
   return formatMoney(value, locale, currency, Number.isInteger(Number(value)) ? 0 : 2)
 }
 

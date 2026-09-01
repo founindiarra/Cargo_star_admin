@@ -46,9 +46,18 @@ defineProps({
 
     <div class="min-w-0 flex-1">
       <p class="truncate text-xs font-medium text-[var(--text-secondary)]">{{ label }}</p>
+      <!--
+        Un montant formaté — « 12 345 $US » — ne contient que des espaces
+        insécables : il forme un seul mot que rien ne peut couper. Dans une
+        tuile étroite, il débordait de sa colonne et poussait le bord droit
+        de la page. Un cran de taille en moins sur les petits écrans lui
+        laisse la place ; `anywhere` n'intervient qu'en dernier recours, sur
+        les montants vraiment longs, plutôt que de laisser déborder.
+      -->
       <p
-        class="mt-0.5 text-2xl font-extrabold tabular-nums leading-tight"
+        class="mt-0.5 text-xl font-extrabold tabular-nums leading-tight sm:text-2xl"
         :style="{
+          overflowWrap: 'anywhere',
           color:
             tone === 'critical'
               ? 'var(--state-critical)'

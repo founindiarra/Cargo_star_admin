@@ -4,11 +4,14 @@ Back-office logistique pour le suivi des colis et des expéditions
 **Chine · Turquie → Afrique de l'Ouest**.
 Vue 3 + Vite + Tailwind v4, conforme au cahier des charges v2.1.
 
-> **Comptes en base réelle.** La connexion et la page « Utilisateurs » parlent
-> à l'API `api-cargo/api_web` et à sa base MySQL. Les expéditions, les colis
-> et les agences restent des données de démonstration en attendant leurs
-> tables : la couche métier est isolée dans les stores Pinia, c'est là
-> qu'elles se brancheront à leur tour.
+> **Aucune donnée d'exemple.** L'application démarre vide : ce que le
+> Dashboard affiche est ce que vos agents y ont saisi, jamais un jeu de
+> démonstration qu'on prendrait pour du réel. La connexion et la page
+> « Utilisateurs » parlent à l'API `api-cargo/api_web` et à sa base MySQL ;
+> les colis et les expéditions vivent pour l'instant dans le stockage du
+> navigateur, en attendant que leurs tables soient branchées — la couche
+> métier est isolée dans les stores Pinia, c'est là que le raccordement se
+> fera. Le réseau d'agences, lui, est une donnée fixe de l'entreprise.
 
 ```
 Dashboard Web (Vue 3)  →  api-cargo/api_web  →  MySQL
@@ -92,8 +95,8 @@ en est le conteneur ? » et « où en est mon carton ? ».
   « l'agence ne prépare pas ce colis ». **Le montant s'affiche pendant la
   saisie** : l'agent annonce un prix au comptoir, il ne peut pas attendre.
 - **Fiche** : avancement, mise à jour du statut étape par étape, encaissement,
-  détail du montant, photos, QR Code et **étiquette à imprimer**, historique
-  horodaté.
+  détail du montant, photos, QR Code, **étiquette et facture à imprimer**,
+  historique horodaté.
 
 ### 2. Tableau de colisage
 
@@ -104,6 +107,12 @@ Deux lectures du même chargement, sur un même écran :
 - **Par expédition** — le manifeste d'un conteneur, nature bilingue Fr/中文,
   n° de balle, unité (CTN, PCS, PKG, BOX), volume CBM, montant, client, avec la
   ligne de totaux et la liste des colis rattachés.
+
+Le manifeste **s'imprime** depuis la fiche de l'expédition : A4 paysage,
+en-tête du conteneur (connaissement, plomb, compagnie, navire, agences,
+dates), lignes de colisage avec leur ligne de totaux, colis rattachés, et
+trois visas de signature. En portrait, la nature de la marchandise se casse
+sur trois lignes et le document devient illisible là où on le lit — à quai.
 
 ### 3. Scanner et suivi
 
@@ -175,6 +184,27 @@ numéro et le motif.
   chaque expédition portent déjà, groupée par journée, filtrable et exportable.
   Rien n'y est enregistré séparément — un même fait n'apparaît jamais deux fois
   sous deux formes différentes.
+
+### 8. Périodes
+
+Le tableau de bord, l'historique et les paiements portent un **sélecteur de
+plage de dates** : sept jours, trente jours, mois, trimestre, année, tout, ou
+deux bornes saisies à la main pour une clôture. Le choix est retenu par écran
+d'une visite à l'autre, et les bornes effectives sont affichées — « ce
+trimestre » ne reste pas une promesse que rien ne confirme.
+
+Ce que la période borne, et ce qu'elle ne borne pas, est dit à l'écran :
+
+| Écran | Bornes | Date de référence |
+|---|---|---|
+| Tableau de bord | compteurs, répartitions, volumes | enregistrement |
+| Tableau de bord — files de travail | **rien** : un colis en attente depuis deux mois attend toujours | — |
+| Historique | le journal | date de l'événement |
+| Paiements — liste | les colis à recouvrer | enregistrement du colis |
+| Paiements — répartition par moyen | la caisse | date de l'encaissement |
+
+Un écran vidé par une période trop étroite le dit ainsi, au lieu d'afficher
+le même « aucun résultat » qu'un filtre trop serré.
 
 ---
 
@@ -266,10 +296,10 @@ src/
 │   ├── users.js            comptes et droits — servis par l'API
 │   └── ui.js               thème, densité, messages éphémères
 │
-├── data/                   jeu de démonstration (générateur à graine fixe)
+├── data/                   données de départ — vides, sauf le réseau
 │   ├── agencies.js         le réseau — les comptes, eux, viennent de l'API
-│   ├── parcels.js          96 colis + barème par défaut
-│   └── shipments.js        48 expéditions + lignes de colisage
+│   ├── parcels.js          barème par défaut ; aucun colis
+│   └── shipments.js        aucune expédition, aucun colisage
 │
 ├── lib/
 │   ├── api.js              client HTTP, jetons, traduction API ↔ back-office
@@ -277,6 +307,8 @@ src/
 │   ├── status.js           cycle de vie, modes, unités
 │   ├── parcels.js          tarification, paiement, références, QR Code
 │   ├── format.js           nombres, dates, volumes — via Intl
+│   ├── period.js           plages de dates, bornes alignées sur la journée
+│   ├── print.js            impression d'un fragment isolé (étiquette, facture, manifeste)
 │   ├── import.js           lecture .xlsx et .csv, alias de colonnes
 │   └── export.js           export CSV (BOM UTF-8, séparateur Excel)
 │
@@ -334,9 +366,11 @@ pareil : le premier se réessaie, le second se corrige.
 dépose rien sur un serveur, et une URL `blob:` ne survivrait pas au
 rechargement. Poids plafonné à 4 Mo par image.
 
-**Données de démonstration.** Générées par un xorshift à graine fixe : deux
-rechargements donnent le même jeu, ce qui rend les captures et les tests
-reproductibles. Un bouton de réinitialisation attend dans les paramètres.
+**Premier démarrage.** Une base vide affiche une grille de zéros, et un
+tableau de zéros ressemble beaucoup à un écran cassé. Le tableau de bord
+porte donc un encart qui dit ce qui manque et ouvre les deux chemins qui le
+comblent : enregistrer un colis, ou importer un manifeste Excel. L'encart
+disparaît dès la première donnée.
 
 **Export CSV.** BOM UTF-8 et point-virgule : sans le BOM, Excel affiche
 « DÃ©douanÃ© ».
@@ -391,7 +425,29 @@ l'absence de débordement horizontal à 820 px.
 node verify.mjs                                     # 48 contrôles
 ```
 
-Soit **151 contrôles** au total, tous au vert.
+**5. Périodes, impression et écrans étroits**
+
+Le sélecteur de plage sur les trois écrans qui le portent — il doit réduire
+les compteurs, se souvenir du choix d'une visite à l'autre, et distinguer
+« aucune donnée sur cette période » de « aucun résultat » ; l'aperçu du
+manifeste avec sa ligne de totaux et ses visas ; puis les dix-sept écrans à
+1024, 820, 768 et 640 px, où **la page** ne doit jamais défiler
+latéralement — un tableau large défile dans son cadre, c'est voulu ; la page
+qui défile emmène la barre latérale avec elle, ce qui ne l'est pas.
+
+Le parcours ne compte plus sur une donnée posée d'avance : là où il lui faut
+une expédition, il la crée par l'écran de création. Il vérifie donc aussi ce
+chemin-là, et ne dépend plus de ce que quelqu'un aura laissé en base.
+
+Ce parcours n'a pas besoin du serveur : la session est posée dans le
+stockage et l'API répondue sur place.
+
+```bash
+npm run build && npm run preview                    # port 4173
+node verify-periode-impression.mjs                  # 24 contrôles
+```
+
+Soit **175 contrôles** au total, tous au vert.
 
 **Toute erreur de console fait échouer un parcours.** Les réponses HTTP
 non-2xx provoquées volontairement — mot de passe faux, e-mail en double, API
@@ -425,5 +481,7 @@ remplacement local.
 
 - Brancher les expéditions et les colis sur l'API (voir ci-dessus).
 - Envoi réel des notifications push (le journal est simulé).
-- Impression du manifeste et de la facture en PDF (l'étiquette, elle, s'imprime).
-- Filtre par plage de dates sur le tableau de bord et le journal d'activité.
+- Export PDF direct, sans passer par le dialogue d'impression du navigateur
+  (l'étiquette, la facture et le manifeste s'impriment déjà).
+- Filtre par plage de dates sur les expéditions et la liste des colis (le
+  tableau de bord, l'historique et les paiements le portent déjà).

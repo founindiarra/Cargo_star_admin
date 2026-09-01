@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 
@@ -14,8 +14,10 @@ import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { agencyById } from '@/data/agencies'
 import { downloadCsv, stampedName } from '@/lib/export'
 import { formatCbm, formatDate, formatDateTime, formatMoney, formatNumber } from '@/lib/format'
+import { MANIFEST_PAGE, printFragment } from '@/lib/print'
 import { STATUSES, UNITS, isLate, nextStatus, statusColorVar } from '@/lib/status'
 import { useAuthStore } from '@/stores/auth'
+import { useParcelsStore } from '@/stores/parcels'
 import { useShipmentsStore } from '@/stores/shipments'
 import { useUiStore } from '@/stores/ui'
 
@@ -25,10 +27,27 @@ const { t, locale } = useI18n()
 const router = useRouter()
 const auth = useAuthStore()
 const store = useShipmentsStore()
+const parcelsStore = useParcelsStore()
+
+// On peut arriver ici par un lien direct : sans ce chargement, l'expédition
+// serait introuvable et la page afficherait « expédition inconnue ».
+onMounted(() => store.load())
 const ui = useUiStore()
 
 const shipment = computed(() => store.byId(props.id))
 const lines = computed(() => store.linesOf(props.id))
+
+/**
+ * Les colis CARGO STAR rattachés à ce conteneur.
+ *
+ * Ils ne se confondent pas avec les lignes de colisage : le manifeste décrit
+ * ce que déclare l'armateur, ces colis-là sont ceux que nos agences suivent
+ * une par une. Sur le document imprimé, les deux listes se lisent l'une
+ * après l'autre — c'est ce que le quai réclame.
+ */
+const linkedParcels = computed(() =>
+  parcelsStore.parcels.filter((parcel) => parcel.shipmentId === props.id),
+)
 
 const upcoming = computed(() => (shipment.value ? nextStatus(shipment.value.status) : null))
 
@@ -66,18 +85,36 @@ function openStatusModal() {
   statusModal.value = true
 }
 
-function applyStatus(status) {
-  const result = store.setStatus(props.id, status)
+const applying = ref(false)
+
+/**
+ * Pose une étape sur l'expédition — et sur tous ses colis.
+ *
+ * Le serveur s'en charge en une requête. Les colis sont ensuite rechargés :
+ * ils viennent de changer de statut, et la liste doit le montrer.
+ *
+ * « Retiré » fait exception et ne descend pas : un conteneur arrivé n'est
+ * pas un conteneur vidé, les clients viennent chercher leur carton l'un
+ * après l'autre.
+ */
+async function applyStatus(status) {
+  applying.value = true
+  const result = await store.setStatus(props.id, status)
+  applying.value = false
 
   if (!result.ok) {
     ui.notify(
-      result.reason === 'regression' ? t('batch.regression', { count: 1 }) : t('detail.alreadyDelivered'),
+      result.reason === 'regression'
+        ? t('batch.regression', { count: 1 })
+        : result.error?.message || t('detail.alreadyDelivered'),
       'error',
     )
     return
   }
 
-  ui.notify(t('detail.statusChanged', { count: result.recipients }))
+  await parcelsStore.load({ force: true })
+
+  ui.notify(result.message || t('detail.statusChanged', { count: result.recipients }))
   statusModal.value = false
 }
 
@@ -158,6 +195,44 @@ function exportManifest() {
     lines.value,
   )
 }
+
+/* ---------------------------------------------------------------- */
+/*  Manifeste imprimé                                                */
+/* ---------------------------------------------------------------- */
+
+const manifestOpen = ref(false)
+
+/** Totaux du manifeste — la ligne que le quai contrôle en premier. */
+const manifestTotals = computed(() => ({
+  lines: lines.value.length,
+  quantity: lines.value.reduce((sum, line) => sum + Number(line.quantity || 0), 0),
+  cbm: lines.value.reduce((sum, line) => sum + Number(line.cbm || 0), 0),
+  amount: lines.value.reduce((sum, line) => sum + Number(line.amount || 0), 0),
+}))
+
+/**
+ * Le manifeste part à l'imprimante en paysage : huit colonnes en portrait
+ * cassent la nature de la marchandise sur trois lignes, et le document
+ * devient illisible là où on le lit — à quai.
+ */
+function printManifest() {
+  printFragment({
+    elementId: 'cs-manifest',
+    title: `${t('detail.manifest')} · ${shipment.value.blNumber}`,
+    page: MANIFEST_PAGE,
+    css:
+      'h1{font-size:16px}' +
+      '.head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px}' +
+      '.meta{display:grid;grid-template-columns:repeat(4,1fr);gap:6px 18px;margin-top:10px}' +
+      // Sur un manifeste de trente lignes, l'en-tête doit se répéter à
+      // chaque page : sans lui, la seconde page est une colonne de chiffres
+      // sans titre.
+      'thead{display:table-header-group}' +
+      'tr{break-inside:avoid}' +
+      '.sign{margin-top:22px;display:flex;gap:40px}' +
+      '.sign div{flex:1;border-top:1px solid #999;padding-top:4px;font-size:9px;color:#555}',
+  })
+}
 </script>
 
 <template>
@@ -201,6 +276,10 @@ function exportManifest() {
         <div class="flex flex-wrap gap-2">
           <BaseButton variant="outline" size="sm" @click="exportManifest">
             {{ t('common.export') }}
+          </BaseButton>
+
+          <BaseButton variant="outline" size="sm" @click="manifestOpen = true">
+            {{ t('detail.printManifest') }}
           </BaseButton>
 
           <template v-if="auth.allowed('status.update')">
@@ -482,6 +561,142 @@ function exportManifest() {
       <template #footer>
         <BaseButton variant="ghost" @click="lineModal = false">{{ t('common.cancel') }}</BaseButton>
         <BaseButton variant="accent" @click="saveLine">{{ t('common.save') }}</BaseButton>
+      </template>
+    </BaseModal>
+
+    <!-- Manifeste à imprimer -->
+    <BaseModal
+      :open="manifestOpen"
+      :title="t('detail.printManifest')"
+      :subtitle="t('detail.printManifestHint')"
+      size="lg"
+      @close="manifestOpen = false">
+      <div id="cs-manifest" class="text-[var(--text-primary)]">
+        <div class="head">
+          <div>
+            <h1>CARGO STAR</h1>
+            <p class="muted">{{ t('detail.manifest') }} · {{ shipment.blNumber }}</p>
+          </div>
+          <p class="muted">{{ t('detail.printedOn') }} {{ formatDateTime(new Date(), locale) }}</p>
+        </div>
+
+        <div class="meta">
+          <div>
+            <p class="lbl">{{ t('shipments.container') }}</p>
+            <p>{{ shipment.containerNumber }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('shipments.seal') }}</p>
+            <p>{{ shipment.sealNumber }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('shipments.carrier') }}</p>
+            <p>{{ shipment.carrier }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('shipments.vessel') }}</p>
+            <p>{{ shipment.vessel }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('agency.origin') }}</p>
+            <p>{{ agencyById(shipment.originAgencyId)?.city }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('agency.destination') }}</p>
+            <p>{{ agencyById(shipment.destAgencyId)?.city }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('shipments.etd') }}</p>
+            <p>{{ formatDate(shipment.etd, locale) }}</p>
+          </div>
+          <div>
+            <p class="lbl">{{ t('shipments.eta') }}</p>
+            <p>{{ formatDate(shipment.eta, locale) }}</p>
+          </div>
+        </div>
+
+        <h2>{{ t('detail.manifest') }} — {{ manifestTotals.lines }}</h2>
+
+        <table>
+          <thead>
+            <tr>
+              <th>{{ t('detail.bale') }}</th>
+              <th>{{ t('detail.nature') }}</th>
+              <th>{{ t('detail.natureZh') }}</th>
+              <th class="num">{{ t('detail.quantity') }}</th>
+              <th>{{ t('detail.unit') }}</th>
+              <th class="num">{{ t('detail.cbm') }}</th>
+              <th>{{ t('detail.client') }}</th>
+              <th class="num">{{ t('detail.lineAmount') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="line in lines" :key="line.id">
+              <td>{{ line.baleNumber }}</td>
+              <td>{{ line.natureFr }}</td>
+              <td>{{ line.natureZh }}</td>
+              <td class="num">{{ formatNumber(line.quantity, locale) }}</td>
+              <td>{{ line.unit }}</td>
+              <td class="num">{{ formatNumber(line.cbm, locale, 2) }}</td>
+              <td>{{ line.clientName }}</td>
+              <td class="num">{{ formatMoney(line.amount, locale) }}</td>
+            </tr>
+
+            <tr class="total">
+              <td colspan="3">{{ t('common.total') }}</td>
+              <td class="num">{{ formatNumber(manifestTotals.quantity, locale) }}</td>
+              <td></td>
+              <td class="num">{{ formatNumber(manifestTotals.cbm, locale, 2) }}</td>
+              <td></td>
+              <td class="num">{{ formatMoney(manifestTotals.amount, locale) }}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Les colis suivis un par un, quand il y en a -->
+        <template v-if="linkedParcels.length">
+          <h2>{{ t('packing.attached', { count: linkedParcels.length }) }}</h2>
+
+          <table>
+            <thead>
+              <tr>
+                <th>{{ t('parcels.reference') }}</th>
+                <th>{{ t('parcels.recipient') }}</th>
+                <th>{{ t('detail.phone') }}</th>
+                <th class="num">{{ t('parcels.quantity') }}</th>
+                <th class="num">{{ t('parcels.measure') }}</th>
+                <th>{{ t('status.label') }}</th>
+                <th class="num">{{ t('parcels.total') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="parcel in linkedParcels" :key="parcel.id">
+                <td>{{ parcel.reference }}</td>
+                <td>{{ parcel.recipient.name }}</td>
+                <td>{{ parcel.recipient.phone }}</td>
+                <td class="num">{{ formatNumber(parcel.quantity, locale) }}</td>
+                <td class="num">
+                  {{ formatNumber(parcel.pricing.measure, locale, 2) }}
+                  {{ parcel.pricing.unit === 'kg' ? 'kg' : 'CBM' }}
+                </td>
+                <td>{{ t(`status.${parcel.status}`) }}</td>
+                <td class="num">{{ formatMoney(parcel.pricing.total, locale) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+
+        <!-- Un manifeste se signe : c'est ce qui le distingue d'une liste -->
+        <div class="sign">
+          <div>{{ t('detail.signLoader') }}</div>
+          <div>{{ t('detail.signAgency') }}</div>
+          <div>{{ t('detail.signCarrier') }}</div>
+        </div>
+      </div>
+
+      <template #footer>
+        <BaseButton variant="ghost" @click="manifestOpen = false">{{ t('common.close') }}</BaseButton>
+        <BaseButton variant="accent" @click="printManifest">{{ t('parcels.print') }}</BaseButton>
       </template>
     </BaseModal>
   </div>

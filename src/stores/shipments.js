@@ -4,6 +4,8 @@ import { computed, ref } from 'vue'
 import { NOTIFICATIONS, PARCELS, SHIPMENTS } from '@/data/shipments'
 import { isLate, isRegression, nextStatus, statusRank } from '@/lib/status'
 import { normalize, sumBy } from '@/lib/format'
+import { filterByPeriod } from '@/lib/period'
+import { shipmentsApi } from '@/lib/api'
 import { useAuthStore } from './auth'
 
 /** Copie profonde d'un jeu de données — évite de muter les données d'origine. */
@@ -48,6 +50,87 @@ export const useShipmentsStore = defineStore('shipments', () => {
     )
   })
 
+  /* ---------------------------------------------------------------- */
+  /*  Chargement depuis la base                                        */
+  /* ---------------------------------------------------------------- */
+
+  const loading = ref(false)
+  const loadError = ref(null)
+  const loadedAt = ref(null)
+
+  /**
+   * Expédition de l'API → expédition du Dashboard.
+   *
+   * Les deux vocabulaires diffèrent — `destinationAgencyId` d'un côté,
+   * `destAgencyId` de l'autre — et c'est assumé : l'API parle le langage de
+   * la base, l'interface celui de ses écrans. La traduction vit ici plutôt
+   * que dispersée dans les vues.
+   */
+  function fromApi(row) {
+    return {
+      id: row.id,
+      blNumber: row.blNumber,
+      containerNumber: row.containerNumber ?? '',
+      sealNumber: '',
+      mode: row.mode,
+      originAgencyId: row.originAgencyId,
+      destAgencyId: row.destinationAgencyId,
+      status: row.status,
+      etd: row.etd,
+      eta: row.eta,
+      loadingDate: row.loadingDate,
+      carrier: row.carrier ?? '',
+      carrierName: row.carrierName ?? '',
+      vessel: row.vessel ?? '',
+      trackingUrl: row.trackingUrl ?? null,
+      // Vrai tant que le conteneur peut encore recevoir des colis.
+      open: Boolean(row.open),
+      createdAt: row.createdAt,
+      createdBy: row.createdBy ?? '',
+      notes: '',
+      parcelCount: row.parcelCount ?? 0,
+      totalCbm: row.totalCbm ?? 0,
+      totalAmount: row.totalAmount ?? 0,
+      clientCount: row.parcelCount ?? 0,
+      parcels: row.parcels ?? [],
+      events: [],
+    }
+  }
+
+  /**
+   * Rapatrie les expéditions.
+   *
+   * Elles vivent en base, pas dans l'onglet : un conteneur créé sur un poste
+   * doit être proposé au poste d'à côté au moment d'y rattacher un colis.
+   */
+  async function load({ force = false } = {}) {
+    if (loading.value) return
+    if (!force && loadedAt.value && Date.now() - loadedAt.value < 15000) return
+
+    loading.value = true
+    loadError.value = null
+
+    try {
+      shipments.value = (await shipmentsApi.list()).map(fromApi)
+      loadedAt.value = Date.now()
+    } catch (error) {
+      loadError.value = error
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /**
+   * Les conteneurs encore chargeables — ceux qui ne sont pas partis.
+   *
+   * C'est la liste que propose le formulaire d'enregistrement d'un colis.
+   * Y déverser l'historique complet ferait dérouler des centaines de
+   * conteneurs arrivés depuis des mois pour atteindre celui d'aujourd'hui.
+   */
+  const openShipments = computed(() =>
+    shipments.value.filter((shipment) => shipment.open ?? ['preparation', 'received'].includes(shipment.status)),
+  )
+
   function byId(id) {
     return shipments.value.find((s) => s.id === id) ?? null
   }
@@ -86,8 +169,27 @@ export const useShipmentsStore = defineStore('shipments', () => {
   /*  Statistiques du tableau de bord                                  */
   /* ---------------------------------------------------------------- */
 
-  const stats = computed(() => {
-    const list = visible.value
+  /**
+   * Expéditions visibles tombant dans une plage de dates.
+   *
+   * La date retenue est celle de création, la même règle que pour les
+   * colis : un conteneur en préparation dont le chargement est prévu le
+   * mois prochain doit compter dans le mois où on l'a ouvert, sinon il
+   * n'apparaît nulle part tant qu'il n'est pas parti.
+   *
+   * Une plage vide rend la liste entière — les écrans sans sélecteur de
+   * période ne changent pas de comportement.
+   */
+  function inPeriod(range) {
+    return filterByPeriod(visible.value, range, (shipment) => shipment.createdAt)
+  }
+
+  /**
+   * Calculées sur une liste et non sur `visible`, pour que le tableau de
+   * bord puisse les redemander sur une période sans que la formule existe
+   * en deux exemplaires.
+   */
+  function statsOf(list) {
     const active = list.filter((s) => s.status !== 'collected')
     const lines = parcels.value.filter((line) => list.some((s) => s.id === line.shipmentId))
 
@@ -100,35 +202,60 @@ export const useShipmentsStore = defineStore('shipments', () => {
       parcelLines: lines.length,
       clients: new Set(lines.map((line) => line.clientName)).size,
     }
-  })
+  }
 
-  /** Nombre d'expéditions par statut, dans l'ordre du cycle de vie. */
-  const byStatus = computed(() => {
+  const stats = computed(() => statsOf(visible.value))
+
+  /** Les mêmes chiffres, bornés à une période. */
+  function statsFor(range) {
+    return statsOf(inPeriod(range))
+  }
+
+  function byStatusOf(list) {
     const counts = {}
-    for (const shipment of visible.value) {
+    for (const shipment of list) {
       counts[shipment.status] = (counts[shipment.status] ?? 0) + 1
     }
     return counts
-  })
+  }
 
-  /** Volume cumulé par mode de transport. */
-  const volumeByMode = computed(() => {
+  /** Nombre d'expéditions par statut, dans l'ordre du cycle de vie. */
+  const byStatus = computed(() => byStatusOf(visible.value))
+
+  function byStatusFor(range) {
+    return byStatusOf(inPeriod(range))
+  }
+
+  function volumeByModeOf(list) {
     const totals = {}
-    for (const shipment of visible.value) {
+    for (const shipment of list) {
       totals[shipment.mode] = (totals[shipment.mode] ?? 0) + shipment.totalCbm
     }
     return totals
-  })
+  }
 
-  /** Expéditions ouvertes par agence de départ. */
-  const openByOrigin = computed(() => {
+  /** Volume cumulé par mode de transport. */
+  const volumeByMode = computed(() => volumeByModeOf(visible.value))
+
+  function volumeByModeFor(range) {
+    return volumeByModeOf(inPeriod(range))
+  }
+
+  function openByOriginOf(list) {
     const totals = {}
-    for (const shipment of visible.value) {
+    for (const shipment of list) {
       if (shipment.status === 'collected') continue
       totals[shipment.originAgencyId] = (totals[shipment.originAgencyId] ?? 0) + 1
     }
     return totals
-  })
+  }
+
+  /** Expéditions ouvertes par agence de départ. */
+  const openByOrigin = computed(() => openByOriginOf(visible.value))
+
+  function openByOriginFor(range) {
+    return openByOriginOf(inPeriod(range))
+  }
 
   /**
    * Volume expédié mois par mois, sur les huit derniers mois.
@@ -169,54 +296,70 @@ export const useShipmentsStore = defineStore('shipments', () => {
   /*  Écriture                                                         */
   /* ---------------------------------------------------------------- */
 
-  function createShipment(input) {
-    const shipment = {
-      id: nextId('exp'),
-      blNumber: input.blNumber,
-      containerNumber: input.containerNumber ?? '',
-      sealNumber: input.sealNumber ?? '',
-      mode: input.mode ?? 'mer',
-      originAgencyId: input.originAgencyId,
-      destAgencyId: input.destAgencyId,
-      status: 'preparation',
-      etd: input.etd,
-      eta: input.eta,
-      carrier: input.carrier ?? '',
-      vessel: input.vessel ?? '',
-      createdAt: new Date().toISOString(),
-      createdBy: auth.user?.name ?? 'Système',
-      notes: input.notes ?? '',
-      parcelCount: 0,
-      totalCbm: 0,
-      totalAmount: 0,
-      clientCount: 0,
-      events: [
-        {
-          status: 'preparation',
-          date: new Date().toISOString(),
-          agent: auth.user?.name ?? 'Système',
-          note: null,
-        },
-      ],
+  /**
+   * Crée une expédition.
+   *
+   * Elle naît en base, jamais dans le navigateur seul : un conteneur connu
+   * du seul poste qui l'a saisi ne pourrait pas recevoir les colis
+   * enregistrés ailleurs, ce qui est précisément à quoi il sert.
+   */
+  async function createShipment(input) {
+    if (!auth.allowed('shipment.create')) return { ok: false, reason: 'forbidden' }
+
+    try {
+      const shipment = fromApi(await shipmentsApi.create(input))
+      shipments.value.unshift(shipment)
+      return { ok: true, shipment }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
     }
-
-    shipments.value.unshift(shipment)
-    return shipment
   }
 
-  function updateShipment(id, patch) {
+
+
+  /**
+   * Modifie une expédition.
+   *
+   * Le serveur redescend le conteneur et l'armateur sur les colis déjà
+   * chargés : corriger un numéro mal saisi sans cela laisserait quarante
+   * colis pointer vers un conteneur qui n'existe pas.
+   */
+  async function updateShipment(id, patch) {
+    if (!auth.allowed('shipment.edit')) return { ok: false, reason: 'forbidden' }
+
     const shipment = byId(id)
-    if (!shipment) return null
+    if (!shipment) return { ok: false, reason: 'notFound' }
 
-    Object.assign(shipment, patch)
-    return shipment
+    try {
+      Object.assign(shipment, fromApi(await shipmentsApi.update(id, patch)))
+      return { ok: true, shipment }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
   }
 
-  function deleteShipment(id) {
-    shipments.value = shipments.value.filter((s) => s.id !== id)
-    parcels.value = parcels.value.filter((line) => line.shipmentId !== id)
-    notifications.value = notifications.value.filter((n) => n.shipmentId !== id)
+
+
+  /**
+   * Supprime une expédition.
+   *
+   * Le serveur refuse tant qu'un colis y est rattaché, et son message dit
+   * combien il faut en détacher. C'est plus utile qu'un bouton grisé, qui
+   * laisserait deviner pourquoi.
+   */
+  async function deleteShipment(id) {
+    if (!auth.allowed('shipment.delete')) return { ok: false, reason: 'forbidden' }
+
+    try {
+      await shipmentsApi.remove(id)
+      shipments.value = shipments.value.filter((shipment) => shipment.id !== id)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
   }
+
+
 
   /** Recalcule les totaux d'une expédition depuis ses lignes. */
   function recompute(shipmentId) {
@@ -284,7 +427,20 @@ export const useShipmentsStore = defineStore('shipments', () => {
    * Un retour en arrière est refusé : c'est presque toujours une erreur de
    * manipulation, et l'alerte partie chez le client ne se rattrape pas.
    */
-  function setStatus(shipmentId, status, { force = false } = {}) {
+  /**
+   * Pose une étape sur l'expédition — et sur tous ses colis.
+   *
+   * Un conteneur part, arrive et se dédouane d'un bloc : ses quarante colis
+   * franchissent la même étape au même instant. C'est le SERVEUR qui les
+   * fait avancer, en une requête : quarante allers-retours prendraient une
+   * minute et laisseraient le conteneur à moitié avancé si la connexion
+   * lâche en chemin.
+   *
+   * « Retiré » ne descend jamais. Un conteneur arrivé n'est pas un conteneur
+   * vidé : les clients viennent chercher leur carton l'un après l'autre, sur
+   * des jours, chacun avec sa date et la personne qui l'emporte.
+   */
+  async function setStatus(shipmentId, status, { force = false } = {}) {
     const shipment = byId(shipmentId)
     if (!shipment) return { ok: false, reason: 'notFound' }
     if (shipment.status === status) return { ok: false, reason: 'unchanged' }
@@ -292,16 +448,14 @@ export const useShipmentsStore = defineStore('shipments', () => {
       return { ok: false, reason: 'regression' }
     }
 
-    shipment.status = status
-    shipment.events = [
-      ...shipment.events,
-      {
-        status,
-        date: new Date().toISOString(),
-        agent: auth.user?.name ?? 'Système',
-        note: null,
-      },
-    ].sort((a, b) => statusRank(a.status) - statusRank(b.status))
+    let resultat
+    try {
+      resultat = await shipmentsApi.setStatus(shipmentId, { status })
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+
+    if (resultat.shipment) Object.assign(shipment, fromApi(resultat.shipment))
 
     const alert = {
       id: nextId('ntf'),
@@ -310,13 +464,22 @@ export const useShipmentsStore = defineStore('shipments', () => {
       status,
       sentAt: new Date().toISOString(),
       channel: 'push',
-      recipients: shipment.clientCount,
+      recipients: resultat.applied.length,
       delivered: true,
     }
     notifications.value.unshift(alert)
 
-    return { ok: true, alert, recipients: shipment.clientCount }
+    return {
+      ok: true,
+      alert,
+      recipients: resultat.applied.length,
+      applied: resultat.applied,
+      refused: resultat.refused,
+      message: resultat.message,
+    }
   }
+
+
 
   /**
    * Mise à jour groupée.
@@ -390,12 +553,21 @@ export const useShipmentsStore = defineStore('shipments', () => {
     notifications,
     visible,
     byId,
+    load,
+    loading,
+    loadError,
+    openShipments,
     linesOf,
     search,
     stats,
+    statsFor,
     byStatus,
+    byStatusFor,
     volumeByMode,
+    volumeByModeFor,
     openByOrigin,
+    openByOriginFor,
+    inPeriod,
     volumeByMonth,
     lateShipments,
     recentShipments,

@@ -527,10 +527,19 @@ function exportCsv() {
       {
         key: 'status',
         label: t('status.label'),
+        // Un statut ou une date manquants ne doivent pas faire échouer
+        // TOUT l'export : c'est une colonne vide contre un bouton qui ne
+        // répond plus, sans rien dire de pourquoi.
         format: (row) =>
-          t(`users.status${row.status.charAt(0).toUpperCase()}${row.status.slice(1)}`),
+          row.status
+            ? t(`users.status${row.status.charAt(0).toUpperCase()}${row.status.slice(1)}`)
+            : '',
       },
-      { key: 'createdAt', label: t('users.createdAt'), format: (row) => row.createdAt.slice(0, 10) },
+      {
+        key: 'createdAt',
+        label: t('users.createdAt'),
+        format: (row) => (row.createdAt ?? '').slice(0, 10),
+      },
     ],
     results.value,
   )
@@ -562,6 +571,9 @@ function exportCsv() {
         </BaseButton>
 
         <BaseButton v-if="canManage" variant="accent" @click="openCreate">
+          <svg class="size-4" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
           {{ t('users.create') }}
         </BaseButton>
       </div>
@@ -609,7 +621,7 @@ function exportCsv() {
             type="search"
             :placeholder="t('users.searchPlaceholder')"
             :aria-label="t('common.search')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
         </div>
 

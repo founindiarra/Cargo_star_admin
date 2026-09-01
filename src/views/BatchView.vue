@@ -88,13 +88,13 @@ const agencyOptions = computed(() =>
   AGENCIES.map((agency) => ({ value: agency.id, label: `${agency.city} · ${agency.country}` })),
 )
 
-function apply() {
+async function apply() {
   if (!selectedIds.value.length) {
     ui.notify(t('batch.noneSelected'), 'error')
     return
   }
 
-  const result = store.applyBatch(selectedIds.value, target.value)
+  const result = await store.applyBatch(selectedIds.value, target.value)
 
   ui.notify(
     t('batch.done', { count: result.applied.length, alerts: result.alerts }) +
@@ -175,7 +175,7 @@ const pShipmentOptions = computed(() =>
     .map((shipment) => ({ value: shipment.id, label: shipment.blNumber })),
 )
 
-function pApply() {
+async function pApply() {
   if (!pSelectedIds.value.length) {
     ui.notify(t('batch.noneSelected'), 'error')
     return
@@ -185,7 +185,7 @@ function pApply() {
     return
   }
 
-  const result = parcelsStore.applyBatch(pSelectedIds.value, {
+  const result = await parcelsStore.applyBatch(pSelectedIds.value, {
     status: pTarget.value,
     date: pForm.date,
     note: pForm.note,
@@ -297,7 +297,7 @@ function pApply() {
             v-model="pFilters.query"
             type="search"
             :placeholder="t('parcels.searchPlaceholder')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
           <BaseSelect v-model="pFilters.status" :options="statusOptions" :placeholder="t('status.label')" />
           <BaseSelect v-model="pFilters.mode" :options="modeOptions" :placeholder="t('mode.label')" />
@@ -437,7 +437,7 @@ function pApply() {
             v-model="filters.query"
             type="search"
             :placeholder="t('common.searchPlaceholder')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
           <BaseSelect v-model="filters.status" :options="statusOptions" :placeholder="t('shipments.filterStatus')" />
           <BaseSelect v-model="filters.mode" :options="modeOptions" :placeholder="t('shipments.filterMode')" />

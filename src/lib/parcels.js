@@ -15,6 +15,7 @@
 
 import qrcode from 'qrcode-generator'
 
+import { DEFAULT_CURRENCY } from './format'
 import { normalizeMode, unitForMode } from './status'
 
 const round2 = (value) => Number(Number(value).toFixed(2))
@@ -49,33 +50,78 @@ export function computePricing({
   discountReason,
   computedBy,
   now,
+  transferFee = 0,
+  unitRate,
 }) {
   const unit = unitForMode(mode)
   const measure = round2(Math.max(0, (unit === 'kg' ? weightKg : cbm) ?? 0))
-  const unitRate = rateFor(mode, tariffs)
-  const baseAmount = round2(measure * unitRate)
-  const handlingFee = tariffs.handlingFee
+
+  /*
+   * Tarif négocié pour ce colis.
+   *
+   * Un client régulier obtient un prix au mètre cube qui n'est pas celui du
+   * barème. On le porte sur le colis plutôt que par une remise en
+   * pourcentage : au comptoir on annonce « 40 000 le cube », pas « 11 % de
+   * remise », et c'est le premier chiffre que le client vérifiera sur sa
+   * facture.
+   *
+   * Le serveur applique exactement la même règle (`Lifecycle::price`) : les
+   * deux formules doivent tomber au franc près, sinon l'aperçu du comptoir
+   * annonce un prix que la facture dément.
+   */
+  const baseRate = rateFor(mode, tariffs)
+  const negotiated = unitRate !== undefined && unitRate !== null && Number(unitRate) > 0
+  const rate = negotiated ? round2(Number(unitRate)) : baseRate
+  const baseAmount = round2(measure * rate)
+  /*
+   * Frais de dossier : toujours zéro.
+   *
+   * CARGO STAR facture le transport, et rien d'autre. Le terme reste dans
+   * la formule et dans la décomposition parce que les colis DÉJÀ facturés
+   * en portent un, et que leur facture doit continuer de s'expliquer. Pour
+   * les colis à venir, le barème le maintient à zéro et la ligne ne
+   * s'affiche nulle part.
+   */
+  const handlingFee = Number(tariffs.handlingFee) || 0
 
   const percent = discountPercent !== undefined ? discountPercent : tariffs.globalDiscountPercent
   const discountAmount = round2(((baseAmount + handlingFee) * percent) / 100)
-  const computedTotal = round2(Math.max(0, baseAmount + handlingFee - discountAmount))
+
+  /*
+   * Le transfert vers l'intérieur — Bouaké aujourd'hui — s'ajoute APRÈS la
+   * remise, et jamais avant. La remise porte sur le transport que
+   * CARGO STAR assure ; l'acheminement routier depuis Abidjan est payé à un
+   * transporteur tiers, et l'inclure dans l'assiette reviendrait à en
+   * offrir une part sans l'avoir décidé.
+   *
+   * Le serveur applique exactement la même règle (`Lifecycle::price`). Les
+   * deux formules doivent tomber au franc près : sinon l'aperçu du comptoir
+   * annonce un prix que la facture dément, et c'est la caisse qui tranche.
+   */
+  const transfer = round2(Math.max(0, Number(transferFee) || 0))
+  const computedTotal = round2(Math.max(0, baseAmount + handlingFee - discountAmount + transfer))
 
   return {
     mode: normalizeMode(mode),
     unit,
     measure,
-    unitRate,
+    unitRate: rate,
+    // Le tarif du barème, gardé même quand il n'est pas celui appliqué :
+    // sans lui, l'écart consenti n'est plus calculable.
+    baseRate,
+    unitRateOverride: negotiated ? rate : null,
     baseAmount,
     handlingFee,
     discountPercent: percent,
     discountAmount,
     discountReason: discountReason ?? null,
+    transferFee: transfer,
     computedTotal,
     manualTotal: null,
     manualReason: null,
     manualBy: null,
     total: computedTotal,
-    currency: 'USD',
+    currency: tariffs.currency ?? DEFAULT_CURRENCY,
     tariffRevision: tariffs.revision,
     computedAt: now ?? new Date().toISOString(),
     computedBy: computedBy ?? null,
@@ -87,8 +133,11 @@ export function applyDiscount(pricing, discountPercent, reason, by, now = new Da
   const discountAmount = round2(
     ((pricing.baseAmount + pricing.handlingFee) * discountPercent) / 100,
   )
+  // Le transfert n'entre pas dans l'assiette de la remise, mais reste dû :
+  // il est repris tel quel après le calcul.
+  const transfer = round2(Math.max(0, Number(pricing.transferFee) || 0))
   const computedTotal = round2(
-    Math.max(0, pricing.baseAmount + pricing.handlingFee - discountAmount),
+    Math.max(0, pricing.baseAmount + pricing.handlingFee - discountAmount + transfer),
   )
 
   return {
@@ -234,7 +283,27 @@ export function generateBatchId(random = Math.random) {
 
 /** Contenu encodé dans le QR Code de l'étiquette. */
 export function qrPayload(reference) {
-  return `CARGOSTAR:${reference}`
+  /*
+   * Le QR Code porte une ADRESSE, pas un code maison.
+   *
+   * Il contenait `CARGOSTAR:CS-2026-…`. Aucun lecteur au monde ne sait quoi
+   * faire de ce préfixe : l'appareil photo d'un téléphone affiche le texte
+   * brut et s'arrête là. Le carton portait donc une mire décorative.
+   *
+   * Une URL, elle, est cliquable partout : l'appareil photo natif propose
+   * de l'ouvrir, et l'agent tombe sur la fiche du colis. L'adresse est
+   * courte — `/c/RÉFÉRENCE` — parce qu'elle finit imprimée sur cinq
+   * centimètres, où chaque caractère densifie la mire et la rend plus
+   * fragile à la poussière d'un conteneur.
+   *
+   * `origin` est celle du Dashboard lui-même : le QR mène donc là où
+   * l'application est réellement déployée, sans réglage à tenir à jour.
+   */
+  const base =
+    import.meta.env.VITE_PUBLIC_URL ||
+    (typeof window !== 'undefined' ? window.location.origin : '')
+
+  return base ? `${base}/c/${reference}` : reference
 }
 
 /**
@@ -245,9 +314,12 @@ export function parseScanned(raw) {
   const value = String(raw ?? '').trim().toUpperCase()
   if (!value) return null
 
+  // Trois formes acceptées, et c'est délibéré : la nouvelle URL, l'ancien
+  // préfixe `CARGOSTAR:` — des étiquettes le portent encore sur des cartons
+  // en circulation — et la référence tapée à la main.
   const withoutScheme = value
     .replace(/^CARGOSTAR:/, '')
-    .replace(/^HTTPS?:\/\/[^/]+\/[A-Z]\//, '')
+    .replace(/^HTTPS?:\/\/[^/]+\//, '')
 
   const match = withoutScheme.match(/CS-\d{4}-[A-Z0-9]{6,}/)
   return match ? match[0] : null
@@ -345,17 +417,20 @@ function unpricedPricing(mode) {
     unit: unitForMode(mode),
     measure: 0,
     unitRate: 0,
+    baseRate: 0,
+    unitRateOverride: null,
     baseAmount: 0,
     handlingFee: 0,
     discountPercent: 0,
     discountAmount: 0,
     discountReason: null,
+    transferFee: 0,
     computedTotal: 0,
     manualTotal: null,
     manualReason: null,
     manualBy: null,
     total: 0,
-    currency: 'USD',
+    currency: DEFAULT_CURRENCY,
     // Aucune révision de barème ne s'applique : le colis n'a jamais été
     // tarifé. Zéro le dit mieux que la révision courante, qui laisserait
     // croire qu'un calcul a eu lieu.
@@ -372,5 +447,19 @@ function unpricedPricing(mode) {
  * qu'un zéro, qui se lirait « gratuit ».
  */
 export function isUnpriced(parcel) {
-  return parcel?.status === 'awaiting' || parcel?.pricing?.measure === 0
+  if (parcel?.status === 'awaiting') return true
+
+  const pricing = parcel?.pricing
+  if (!pricing || pricing.measure === 0) return true
+
+  /*
+   * Mesuré, mais pas encore tarifé.
+   *
+   * C'est le cas d'un conteneur importé depuis un manifeste : on connaît le
+   * volume de chaque balle, mais aucun barème ne s'y est appliqué. Sans
+   * cette condition, la liste afficherait « 0 F CFA », qui se lit
+   * « gratuit » alors que le prix reste à établir. Un prix imposé, lui,
+   * compte comme un prix : il a été décidé.
+   */
+  return Number(pricing.unitRate) === 0 && pricing.manualTotal == null
 }

@@ -1,9 +1,10 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 
 import BaseButton from '@/components/ui/BaseButton.vue'
+import BrandMono from '@/components/ui/BrandMono.vue'
 import BaseField from '@/components/ui/BaseField.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
@@ -12,15 +13,33 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import ModeBadge from '@/components/ui/ModeBadge.vue'
 import ParcelTimeline from '@/components/ui/ParcelTimeline.vue'
 import PaymentBadge from '@/components/ui/PaymentBadge.vue'
+import ParcelLabel from '@/components/ui/ParcelLabel.vue'
 import PhotoField from '@/components/ui/PhotoField.vue'
 import PricingBreakdown from '@/components/ui/PricingBreakdown.vue'
 import QrCode from '@/components/ui/QrCode.vue'
 import ShippingCard from '@/components/ui/ShippingCard.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { agencyById } from '@/data/agencies'
-import { formatDate, formatMoney, formatNumber } from '@/lib/format'
+import { DESTINATION_CITIES, DESTINATION_COUNTRY, cityByName, needsTransfer } from '@/data/destinations'
+import { formatDate, formatMoney, formatNumber, formatRate } from '@/lib/format'
 import { PAYMENT_METHODS, qrPayload } from '@/lib/parcels'
-import { STATUS_ICON, lifecycleFor, nextStatus, statusColorVar, statusProgress } from '@/lib/status'
+import {
+  LABEL_CSS,
+  LABEL_FORMATS,
+  labelSizeOf,
+  readLabelFormat,
+  writeLabelFormat,
+} from '@/lib/label'
+import { INVOICE_PAGE, labelPage, printFragment } from '@/lib/print'
+import {
+  MODES,
+  STATUS_ICON,
+  lifecycleFor,
+  nextStatus,
+  statusColorVar,
+  statusProgress,
+  unitForMode,
+} from '@/lib/status'
 import { canApplyStatus } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth'
 import { useParcelsStore } from '@/stores/parcels'
@@ -73,26 +92,56 @@ const progress = computed(() =>
 )
 
 const pendingStep = ref(null)
-const stepForm = reactive({ date: '', note: '' })
+const stepForm = reactive({ date: '', note: '', collectedBy: '' })
 
 function openStep(step) {
   if (step.done || !step.allowed) return
   pendingStep.value = step.status
   stepForm.date = new Date().toISOString().slice(0, 10)
   stepForm.note = ''
+  // Pré-rempli au destinataire : c'est lui qui vient dans la grande
+  // majorité des cas, et l'agent corrige quand c'est un mandataire.
+  stepForm.collectedBy = step.status === 'collected' ? (parcel.value?.recipient?.name ?? '') : ''
 }
 
-function confirmStep() {
-  const result = store.updateStatus(props.id, {
+/**
+ * Vrai quand l'étape en attente est le retrait.
+ *
+ * C'est la seule où l'on demande QUI emporte le colis : à ce moment-là,
+ * quelqu'un est en face du guichet, et c'est le seul instant où la question
+ * se pose utilement.
+ */
+const stepIsCollection = computed(() => pendingStep.value === 'collected')
+
+const stepping = ref(false)
+
+async function confirmStep() {
+  // Au retrait, le nom de celui qui emporte le colis est exigé : sans lui,
+  // la colonne « Retrait » de la liste ne répondrait pas à la question pour
+  // laquelle elle existe.
+  if (stepIsCollection.value && stepForm.collectedBy.trim().length < 2) {
+    ui.notify(t('parcels.err.collectedBy'), 'error')
+    return
+  }
+
+  stepping.value = true
+
+  const result = await store.updateStatus(props.id, {
     status: pendingStep.value,
     date: stepForm.date,
     note: stepForm.note,
+    collectedBy: stepIsCollection.value ? stepForm.collectedBy.trim() : '',
   })
 
-  pendingStep.value = null
+  stepping.value = false
 
-  if (result.ok) ui.notify(t('parcels.statusUpdated'))
-  else ui.notify(t(`parcels.err.${result.reason}`), 'error')
+  if (!result.ok) {
+    ui.notify(result.error?.message || t(`parcels.err.${result.reason}`), 'error')
+    return
+  }
+
+  pendingStep.value = null
+  ui.notify(t('parcels.statusUpdated'))
 }
 
 /* ---------------------------------------------------------------- */
@@ -117,7 +166,7 @@ function openPayment() {
   paymentOpen.value = true
 }
 
-function submitPayment() {
+async function submitPayment() {
   const amount = Number(paymentForm.amount)
 
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -125,7 +174,7 @@ function submitPayment() {
     return
   }
 
-  const result = store.recordPayment(props.id, amount, paymentForm.method, paymentForm.reference)
+  const result = await store.recordPayment(props.id, amount, paymentForm.method, paymentForm.reference)
 
   if (!result.ok) {
     paymentError.value = t(`parcels.err.${result.reason}`)
@@ -141,13 +190,18 @@ function submitPayment() {
 /* ---------------------------------------------------------------- */
 
 const pricingOpen = ref(false)
-const pricingForm = reactive({ reason: '', discount: '', manual: '' })
+const pricingForm = reactive({ reason: '', discount: '', manual: '', unitRate: '' })
 const pricingError = ref('')
 
 function openPricing() {
   pricingForm.reason = ''
   pricingForm.discount = String(parcel.value.pricing.discountPercent)
   pricingForm.manual = String(parcel.value.pricing.total)
+  // Le tarif déjà négocié, s'il y en a un ; sinon vide, et le champ montre
+  // le tarif du barème en repère.
+  pricingForm.unitRate = parcel.value.pricing.unitRateOverride
+    ? String(parcel.value.pricing.unitRateOverride)
+    : ''
   pricingError.value = ''
   pricingOpen.value = true
 }
@@ -161,7 +215,7 @@ function requireReason() {
   return true
 }
 
-function submitDiscount() {
+async function submitDiscount() {
   if (!requireReason()) return
 
   const percent = Number(pricingForm.discount)
@@ -170,7 +224,7 @@ function submitDiscount() {
     return
   }
 
-  const result = store.setDiscount(props.id, percent, pricingForm.reason.trim())
+  const result = await store.setDiscount(props.id, percent, pricingForm.reason.trim())
   if (!result.ok) {
     pricingError.value = t(`parcels.err.${result.reason}`)
     return
@@ -180,7 +234,39 @@ function submitDiscount() {
   ui.notify(t('parcels.pricingUpdated'))
 }
 
-function submitManual() {
+/**
+ * Fixe le prix au mètre cube — ou au kilo — pour ce colis.
+ *
+ * Distinct de la remise : il change le prix de l'UNITÉ, donc le montant
+ * suit le volume. C'est ce qu'on annonce au comptoir à un client régulier —
+ * « pour vous, 40 000 le cube » — et c'est le premier chiffre qu'il
+ * vérifiera sur sa facture.
+ *
+ * Le champ vidé revient au barème : c'est la seule façon de retirer un
+ * accord sans avoir à deviner le tarif d'origine.
+ */
+async function submitUnitRate() {
+  if (!requireReason()) return
+
+  const saisi = pricingForm.unitRate.trim()
+
+  if (saisi !== '' && !(Number(saisi) > 0)) {
+    pricingError.value = t('parcels.err.unitRate')
+    return
+  }
+
+  const result = await store.setUnitRate(props.id, saisi === '' ? null : Number(saisi), pricingForm.reason.trim())
+
+  if (!result.ok) {
+    pricingError.value = result.error?.message || t(`parcels.err.${result.reason}`)
+    return
+  }
+
+  pricingOpen.value = false
+  ui.notify(t('parcels.pricingUpdated'))
+}
+
+async function submitManual() {
   if (!requireReason()) return
 
   const total = Number(pricingForm.manual)
@@ -189,7 +275,7 @@ function submitManual() {
     return
   }
 
-  const result = store.setManualTotal(props.id, total, pricingForm.reason.trim())
+  const result = await store.setManualTotal(props.id, total, pricingForm.reason.trim())
   if (!result.ok) {
     pricingError.value = t(`parcels.err.${result.reason}`)
     return
@@ -199,8 +285,8 @@ function submitManual() {
   ui.notify(t('parcels.pricingUpdated'))
 }
 
-function restoreComputed() {
-  const result = store.clearManualTotal(props.id)
+async function restoreComputed() {
+  const result = await store.clearManualTotal(props.id)
   if (result.ok) {
     pricingOpen.value = false
     ui.notify(t('parcels.pricingUpdated'))
@@ -240,52 +326,172 @@ function savePhotos(list) {
 /*  Étiquette                                                        */
 /* ---------------------------------------------------------------- */
 
-const labelOpen = ref(false)
-
 /*
  * Volet maritime, remonté par `ShippingCard` au moment où il le charge.
  *
- * Un seul appel pour les deux usages : la carte l'affiche, la frise en
- * tire les deux dates d'arrivée. Le charger deux fois donnerait deux
- * requêtes et, le temps d'un instant, deux vérités.
+ * Un seul appel pour trois usages : la carte l'affiche, la frise en tire
+ * les dates d'arrivée, l'étiquette et la facture y prennent le conteneur.
+ * Le charger trois fois donnerait trois requêtes et, le temps d'un instant,
+ * trois vérités.
  */
 const shipping = ref(null)
 
+const labelOpen = ref(false)
+
 /**
- * L'étiquette part à l'imprimante dans une fenêtre dédiée : imprimer la
- * page entière sortirait la barre latérale et les filtres avec le colis.
+ * Format d'étiquette, partagé avec la liste des colis.
+ *
+ * Le choix est gardé d'une session à l'autre : une agence a UNE imprimante,
+ * et la resélectionner à chaque impression serait une corvée quotidienne
+ * doublée d'une occasion de se tromper.
+ */
+const labelFormat = ref(readLabelFormat())
+watch(labelFormat, writeLabelFormat)
+
+const labelFormatOptions = computed(() =>
+  LABEL_FORMATS.map((format) => ({
+    value: format.id,
+    label: t(`parcels.labelFormat.${format.id}`),
+  })),
+)
+
+/* ---------------------------------------------------------------- */
+/*  Modification de la fiche                                         */
+/* ---------------------------------------------------------------- */
+
+/**
+ * Correction d'un colis déjà enregistré.
+ *
+ * Ce n'est pas un confort : une mesure se reprend à l'entrepôt quand le
+ * carton est enfin sur la balance, un numéro de téléphone est mal noté au
+ * comptoir, et le supplément pour Bouaké se fixe le plus souvent à
+ * l'arrivée, quand le camion est connu. Sans cet écran, la seule issue
+ * serait de créer un second colis — donc deux références pour un carton,
+ * deux étiquettes et deux factures.
+ *
+ * Le formulaire n'envoie que ce qu'il porte, et l'API n'écrit que ce
+ * qu'elle reçoit : rouvrir la fiche sans rien changer ne réécrit rien.
+ */
+const editOpen = ref(false)
+const editing = ref(false)
+const editErrors = reactive({})
+
+const edit = reactive({
+  productName: '',
+  description: '',
+  quantity: '1',
+  declaredCost: '0',
+  senderName: '',
+  recipientName: '',
+  recipientPhone: '',
+  recipientEmail: '',
+  mode: 'mer',
+  measure: '',
+  destinationCityId: DESTINATION_CITIES[0].id,
+  transferFee: '',
+  transferNote: '',
+})
+
+const editUnit = computed(() => unitForMode(edit.mode))
+const editTransferable = computed(() => needsTransfer(edit.destinationCityId))
+const modeOptions = computed(() => MODES.map((mode) => ({ value: mode, label: t(`mode.${mode}`) })))
+const editCityOptions = computed(() =>
+  DESTINATION_CITIES.map((city) => ({ value: city.id, label: city.name })),
+)
+
+function openEdit() {
+  const colis = parcel.value
+  Object.keys(editErrors).forEach((key) => delete editErrors[key])
+
+  Object.assign(edit, {
+    productName: colis.productName ?? '',
+    description: colis.description ?? '',
+    quantity: String(colis.quantity ?? 1),
+    declaredCost: String(colis.declaredCost ?? 0),
+    senderName: colis.senderName ?? '',
+    recipientName: colis.recipient?.name ?? '',
+    recipientPhone: colis.recipient?.phone ?? '',
+    recipientEmail: colis.recipient?.email ?? '',
+    mode: colis.mode,
+    measure: String(colis.pricing?.measure ?? ''),
+    // La ville enregistrée est un nom ; on retrouve son identifiant pour
+    // repositionner le menu. Une ville inconnue — un colis d'avant cette
+    // version — retombe sur Abidjan plutôt que sur une case vide.
+    destinationCityId: cityByName(colis.destinationCity)?.id ?? DESTINATION_CITIES[0].id,
+    transferFee: colis.transfer?.fee ? String(colis.transfer.fee) : '',
+    transferNote: colis.transfer?.note ?? '',
+  })
+
+  editOpen.value = true
+}
+
+async function submitEdit() {
+  Object.keys(editErrors).forEach((key) => delete editErrors[key])
+
+  if (edit.description.trim().length < 3) editErrors.description = t('parcels.err.description')
+  if (!(Number(edit.quantity) > 0)) editErrors.quantity = t('parcels.err.quantity')
+  if (!(Number(edit.measure) > 0)) editErrors.measure = t('parcels.err.measure')
+  if (edit.recipientName.trim().length < 2) editErrors.recipientName = t('common.required')
+
+  if (Object.keys(editErrors).length) {
+    ui.notify(t('parcels.err.incomplete'), 'error')
+    return
+  }
+
+  editing.value = true
+
+  const mesure = Number(edit.measure)
+  const ville = DESTINATION_CITIES.find((city) => city.id === edit.destinationCityId)
+
+  const result = await store.updateParcel(parcel.value.id, {
+    productName: edit.productName.trim(),
+    description: edit.description.trim(),
+    quantity: Number(edit.quantity),
+    declaredCost: Number(edit.declaredCost) || 0,
+    senderName: edit.senderName.trim(),
+    recipient: {
+      ...parcel.value.recipient,
+      name: edit.recipientName.trim(),
+      phone: edit.recipientPhone.trim(),
+      email: edit.recipientEmail.trim() || null,
+      city: ville?.name ?? '',
+      country: DESTINATION_COUNTRY,
+    },
+    mode: edit.mode,
+    cbm: editUnit.value === 'cbm' ? mesure : null,
+    weightKg: editUnit.value === 'kg' ? mesure : null,
+    destinationCity: ville?.name ?? '',
+    transferFee: editTransferable.value ? Number(edit.transferFee) || 0 : 0,
+    transferNote: editTransferable.value ? edit.transferNote.trim() : '',
+  })
+
+  editing.value = false
+
+  if (!result.ok) {
+    ui.notify(result.error?.message || t(`parcels.err.${result.reason}`), 'error')
+    return
+  }
+
+  editOpen.value = false
+  ui.notify(t('parcels.updated'))
+}
+
+/**
+ * L'étiquette part à l'imprimante dans un cadre dédié : imprimer la page
+ * entière sortirait la barre latérale et les filtres avec le colis.
  */
 function printLabel() {
-  const node = document.getElementById('cs-label')
-  if (!node) return
+  const { w, h } = labelSizeOf(labelFormat.value)
 
-  const frame = document.createElement('iframe')
-  frame.setAttribute('aria-hidden', 'true')
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
-  document.body.appendChild(frame)
-
-  const doc = frame.contentDocument
-  doc.open()
-  doc.write(
-    `<!doctype html><html><head><meta charset="utf-8"><title>${parcel.value.reference}</title>` +
-      '<style>' +
-      '@page{size:100mm 70mm;margin:4mm}' +
-      'body{margin:0;font:12px/1.4 system-ui,sans-serif;color:#000}' +
-      '.wrap{display:flex;gap:10px;align-items:flex-start}' +
-      '.ref{font:700 15px/1.2 ui-monospace,monospace;letter-spacing:.5px}' +
-      '.row{margin-top:4px}.lbl{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:#555}' +
-      '</style></head><body>' +
-      node.innerHTML +
-      '</body></html>',
-  )
-  doc.close()
-
-  frame.contentWindow.focus()
-  frame.contentWindow.print()
-
-  // Retirer le cadre tout de suite couperait l'impression sur certains
-  // navigateurs : on laisse passer un tour.
-  setTimeout(() => frame.remove(), 1500)
+  printFragment({
+    elementId: 'cs-label',
+    title: parcel.value.reference,
+    // La page prend EXACTEMENT la taille de l'étiquette. Sans cela, le
+    // navigateur retombe sur le papier par défaut de l'imprimante — A4 le
+    // plus souvent — et pose la vignette au milieu de la feuille.
+    page: labelPage(w, h),
+    css: 'body{margin:0;background:#fff}' + LABEL_CSS,
+  })
 }
 
 /* ---------------------------------------------------------------- */
@@ -295,49 +501,122 @@ function printLabel() {
 const invoiceOpen = ref(false)
 
 /**
- * La facture — le même document que celui de l'application Mobile.
+ * Feuille de style de la facture.
  *
- * Elle sort par le mécanisme d'impression du navigateur, comme
- * l'étiquette : « Imprimer en PDF » dans le dialogue donne le fichier. Le
- * Dashboard n'embarque aucune bibliothèque PDF, et en ajouter une pour un
- * document que le navigateur sait déjà produire alourdirait le paquet sans
- * rien apporter.
+ * Écrite UNE fois et servie DEUX fois : à l'aperçu dans la fenêtre modale,
+ * et à l'impression, où elle est réinjectée telle quelle dans le cadre
+ * isolé. Deux copies auraient divergé au premier ajustement, et l'agent
+ * aurait remis au client autre chose que ce qu'il avait validé.
  *
- * Format A4 ici, contre 100×70 mm pour l'étiquette : ce sont deux
- * documents différents, l'un se colle sur un carton, l'autre se remet au
- * client.
+ * En points typographiques, et non en millimètres comme l'étiquette : c'est
+ * un document qui se lit à bout de bras, pas de l'autre bout d'un quai, et
+ * le point est l'unité dans laquelle les tailles de texte se pensent.
+ */
+const INVOICE_CSS = `
+  .cs-inv { color: #111; font-family: Arial, Helvetica, sans-serif; font-size: 10pt; }
+  .cs-inv-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 16pt; padding-bottom: 10pt; border-bottom: 1.5pt solid #111;
+  }
+  /* pre-line respecte le retour à la ligne de la mention d'en-tête : sans
+     lui, les deux lignes se colleraient en une seule. */
+  .cs-inv-issuer {
+    margin: 6pt 0 0; font-size: 8.5pt; color: #444;
+    max-width: 62mm; white-space: pre-line; line-height: 1.35;
+  }
+  .cs-inv-meta { text-align: right; }
+  .cs-inv-parties { display: flex; gap: 24pt; margin-top: 14pt; }
+  .cs-inv-parties > div { flex: 1; }
+  .cs-inv-paid { margin-top: 14pt; }
+  .cs-inv-foot { margin-top: 20pt; padding-top: 10pt; border-top: 0.5pt solid #ccc; }
+
+  /*
+   * Les paragraphes ORDINAIRES des quatre blocs.
+   *
+   * \`:not([class])\` n'est pas une coquetterie : sans lui, un sélecteur
+   * descendant comme \`.cs-inv-meta p\` (spécificité 0,1,1) l'emporte sur
+   * \`.cs-inv-title\` (0,1,0) et écrase la taille du titre, quel que soit
+   * l'ordre des règles. C'est ce qui rapetissait « FACTURE » à la taille
+   * d'une ligne de coordonnées.
+   *
+   * Chaque paragraphe qui porte une classe garde donc la sienne, et
+   * personne n'a besoin de \`!important\` pour se défendre.
+   */
+  .cs-inv-meta p:not([class]) { margin: 0; font-size: 9pt; color: #444; }
+  .cs-inv-parties p:not([class]) { margin: 0 0 2pt; font-size: 9.5pt; }
+  .cs-inv-paid p:not([class]) { margin: 0 0 2pt; font-size: 9pt; }
+  .cs-inv-foot p:not([class]) { margin: 0 0 4pt; font-size: 8.5pt; color: #555; line-height: 1.4; }
+
+  .cs-inv-title {
+    margin: 0; font-size: 17pt; font-weight: 900; letter-spacing: 2pt;
+    text-transform: uppercase; line-height: 1.1;
+  }
+  .cs-inv-no {
+    margin: 2pt 0; font-family: "Courier New", monospace;
+    font-size: 12pt; font-weight: 700;
+  }
+  .cs-inv-lbl {
+    margin: 0 0 4pt; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.8pt;
+    text-transform: uppercase; color: #666;
+  }
+  .cs-inv-strong { margin: 0 0 2pt; font-size: 11pt; font-weight: 700; }
+
+  .cs-inv-table { width: 100%; border-collapse: collapse; margin-top: 16pt; }
+  .cs-inv-table th {
+    font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.6pt;
+    color: #444; text-align: left; padding: 5pt 4pt;
+    border-bottom: 1pt solid #111;
+  }
+  .cs-inv-table td { padding: 7pt 4pt; border-bottom: 0.5pt solid #ddd; font-size: 9.5pt; }
+  .cs-inv-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cs-inv-desc { display: block; color: #666; font-size: 8.5pt; margin-top: 2pt; }
+  .cs-inv-table tfoot td { border-bottom: none; padding: 5pt 4pt; font-size: 10pt; }
+  .cs-inv-table tfoot tr:first-child td { border-top: 1.5pt solid #111; }
+  /* Qualifié par \`tfoot\` pour passer devant la règle ci-dessus, qui est
+     plus spécifique que \`.cs-inv-total td\` seul. */
+  .cs-inv-table tfoot tr.cs-inv-total td { font-weight: 700; font-size: 12pt; }
+
+  .cs-inv-status {
+    margin: 0 0 4pt; font-size: 10pt; font-weight: 700; color: #111;
+    text-transform: uppercase; letter-spacing: 0.6pt;
+  }
+  .cs-inv-fine { margin: 0; color: #888; font-size: 7.5pt; }
+`
+
+
+/*
+ * La feuille, posée dans la page pour l'aperçu.
+ *
+ * Celle de l'étiquette vit dans `ParcelLabel`, qui la pose lui-même : ce
+ * composant sert aussi depuis la liste des colis, et il doit être autonome.
+ */
+onMounted(() => {
+  if (document.getElementById('cs-invoice-style')) return
+
+  const style = document.createElement('style')
+  style.id = 'cs-invoice-style'
+  style.textContent = INVOICE_CSS
+  document.head.append(style)
+})
+
+/**
+ * La facture — ce que le client emporte.
+ *
+ * Elle sort par le mécanisme d'impression du navigateur, comme l'étiquette :
+ * « Imprimer en PDF » dans le dialogue donne le fichier. Le Dashboard
+ * n'embarque aucune bibliothèque PDF, et en ajouter une pour un document que
+ * le navigateur sait déjà produire alourdirait le paquet sans rien apporter.
+ *
+ * A4 ici, demi-A5 pour l'étiquette : ce sont deux documents différents,
+ * l'un se colle sur un carton, l'autre se remet au client.
  */
 function printInvoice() {
-  const node = document.getElementById('cs-invoice')
-  if (!node) return
-
-  const frame = document.createElement('iframe')
-  frame.setAttribute('aria-hidden', 'true')
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
-  document.body.appendChild(frame)
-
-  const doc = frame.contentDocument
-  doc.open()
-  doc.write(
-    `<!doctype html><html><head><meta charset="utf-8"><title>${parcel.value.reference}</title>` +
-      '<style>' +
-      '@page{size:A4;margin:16mm}' +
-      'body{margin:0;font:12px/1.5 system-ui,sans-serif;color:#111}' +
-      'h1{font-size:18px;margin:0 0 2px}' +
-      '.muted{color:#666;font-size:11px}' +
-      'table{width:100%;border-collapse:collapse;margin-top:14px}' +
-      'th,td{text-align:left;padding:6px 4px;border-bottom:1px solid #ddd;font-size:11px}' +
-      'td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}' +
-      '.total{font-weight:700;font-size:14px}' +
-      '</style></head><body>' +
-      node.innerHTML +
-      '</body></html>',
-  )
-  doc.close()
-
-  frame.contentWindow.focus()
-  frame.contentWindow.print()
-  setTimeout(() => frame.remove(), 1500)
+  printFragment({
+    elementId: 'cs-invoice',
+    title: parcel.value.reference,
+    page: INVOICE_PAGE,
+    css: 'body{margin:0;background:#fff}' + INVOICE_CSS,
+  })
 }
 </script>
 
@@ -702,6 +981,23 @@ function printInvoice() {
             </BaseButton>
           </div>
         </section>
+
+        <!--
+          Correction de la fiche.
+
+          Placée après les documents, et non au-dessus : on vient sur cette
+          page pour lire un colis et l'imprimer bien plus souvent que pour le
+          corriger. Le bouton reste à portée, mais ne s'interpose pas devant
+          ce qu'on cherche.
+        -->
+        <section v-if="auth.allowed('parcel.edit')" class="card p-4">
+          <h2 class="text-sm font-bold text-[var(--text-primary)]">{{ t('parcels.edit') }}</h2>
+          <p class="mt-1 text-xs text-[var(--text-muted)]">{{ t('parcels.editHint') }}</p>
+
+          <BaseButton class="mt-3" variant="outline" size="sm" block @click="openEdit">
+            {{ t('parcels.editOpen') }}
+          </BaseButton>
+        </section>
       </div>
     </div>
 
@@ -717,6 +1013,22 @@ function printInvoice() {
           <BaseInput v-model="stepForm.date" type="date" />
         </BaseField>
 
+        <!--
+          Au retrait, on note QUI emporte le colis.
+
+          Pré-rempli au destinataire, parce que c'est lui qui vient dans la
+          grande majorité des cas — mais modifiable, parce qu'un mandataire
+          se présente aussi, et que c'est précisément ce cas-là qu'on aura
+          besoin de retrouver.
+        -->
+        <BaseField
+          v-if="stepIsCollection"
+          :label="t('parcels.collectedBy')"
+          :hint="t('parcels.collectedByHint')"
+          required>
+          <BaseInput v-model="stepForm.collectedBy" />
+        </BaseField>
+
         <BaseField :label="t('parcels.stepNote')" :hint="t('common.optional')">
           <BaseInput v-model="stepForm.note" />
         </BaseField>
@@ -724,7 +1036,9 @@ function printInvoice() {
 
       <template #footer>
         <BaseButton variant="ghost" @click="pendingStep = null">{{ t('common.cancel') }}</BaseButton>
-        <BaseButton variant="accent" @click="confirmStep">{{ t('common.confirm') }}</BaseButton>
+        <BaseButton variant="accent" :loading="stepping" @click="confirmStep">
+          {{ t('common.confirm') }}
+        </BaseButton>
       </template>
     </BaseModal>
 
@@ -767,6 +1081,37 @@ function printInvoice() {
           <BaseInput v-model="pricingForm.reason" :placeholder="t('parcels.reasonPlaceholder')" />
         </BaseField>
 
+        <!--
+          Le tarif négocié en premier : c'est le levier le plus courant et
+          le plus lisible pour le client. La remise et le prix imposé
+          viennent après, pour les cas particuliers.
+        -->
+        <div class="rounded-lg border p-3" :style="{ borderColor: 'var(--border-subtle)' }">
+          <BaseField
+            :label="
+              parcel.pricing.unit === 'kg' ? t('parcels.unitRateKg') : t('parcels.unitRateCbm')
+            "
+            :hint="
+              t('parcels.unitRateHint', {
+                rate: formatRate(
+                  parcel.pricing.baseRate ?? parcel.pricing.unitRate,
+                  locale,
+                  parcel.pricing.currency,
+                ),
+              })
+            ">
+            <BaseInput
+              v-model="pricingForm.unitRate"
+              type="number"
+              step="100"
+              min="0"
+              :placeholder="t('parcels.unitRatePlaceholder')" />
+          </BaseField>
+          <BaseButton class="mt-2" variant="outline" size="sm" block @click="submitUnitRate">
+            {{ t('parcels.applyUnitRate') }}
+          </BaseButton>
+        </div>
+
         <div class="rounded-lg border p-3" :style="{ borderColor: 'var(--border-subtle)' }">
           <BaseField :label="t('parcels.discountPercent')">
             <BaseInput v-model="pricingForm.discount" type="number" step="0.5" min="0" />
@@ -800,52 +1145,112 @@ function printInvoice() {
       </template>
     </BaseModal>
 
+    <!-- Correction de la fiche -->
+    <BaseModal
+      :open="editOpen"
+      :title="t('parcels.edit')"
+      :subtitle="parcel.reference"
+      size="lg"
+      @close="editOpen = false">
+      <form class="grid gap-4 sm:grid-cols-2" @submit.prevent="submitEdit">
+        <BaseField :label="t('parcels.product')" :hint="t('common.optional')">
+          <BaseInput v-model="edit.productName" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.sender')" :hint="t('common.optional')">
+          <BaseInput v-model="edit.senderName" />
+        </BaseField>
+
+        <BaseField
+          :label="t('parcels.description')"
+          required
+          :error="editErrors.description"
+          class="sm:col-span-2">
+          <textarea
+            v-model="edit.description"
+            rows="2"
+            class="w-full rounded-xl border bg-[var(--surface-1)] p-3 text-sm text-[var(--text-primary)]"
+            :style="{
+              borderColor: editErrors.description ? 'var(--state-critical)' : 'var(--border-strong)',
+            }" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.quantity')" required :error="editErrors.quantity">
+          <BaseInput
+            v-model="edit.quantity"
+            type="number"
+            min="1"
+            :invalid="Boolean(editErrors.quantity)" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.declaredCost')">
+          <BaseInput v-model="edit.declaredCost" type="number" min="0" step="100" />
+        </BaseField>
+
+        <BaseField :label="t('mode.label')" required>
+          <BaseSelect v-model="edit.mode" :options="modeOptions" />
+        </BaseField>
+
+        <!-- Reprendre la mesure retarife le colis : c'est le but, et c'est
+             dit sous le champ pour que ce ne soit pas une surprise. -->
+        <BaseField
+          :label="editUnit === 'kg' ? t('parcels.weight') : t('parcels.volume')"
+          :hint="t('parcels.repriceHint')"
+          required
+          :error="editErrors.measure">
+          <BaseInput
+            v-model="edit.measure"
+            type="number"
+            min="0"
+            step="0.001"
+            :invalid="Boolean(editErrors.measure)" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.recipientName')" required :error="editErrors.recipientName">
+          <BaseInput v-model="edit.recipientName" :invalid="Boolean(editErrors.recipientName)" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.phone')">
+          <BaseInput v-model="edit.recipientPhone" type="tel" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.email')" :hint="t('common.optional')">
+          <BaseInput v-model="edit.recipientEmail" type="email" />
+        </BaseField>
+
+        <BaseField :label="t('parcels.city')">
+          <BaseSelect v-model="edit.destinationCityId" :options="editCityOptions" />
+        </BaseField>
+
+        <template v-if="editTransferable">
+          <BaseField :label="t('parcels.transferFee')" :hint="t('parcels.transferLater')">
+            <BaseInput v-model="edit.transferFee" type="number" min="0" step="500" />
+          </BaseField>
+
+          <BaseField :label="t('parcels.transferNote')" :hint="t('common.optional')">
+            <BaseInput v-model="edit.transferNote" />
+          </BaseField>
+        </template>
+      </form>
+
+      <template #footer>
+        <BaseButton variant="ghost" @click="editOpen = false">{{ t('common.cancel') }}</BaseButton>
+        <BaseButton variant="accent" :loading="editing" @click="submitEdit">
+          {{ t('common.save') }}
+        </BaseButton>
+      </template>
+    </BaseModal>
+
     <!-- Étiquette à imprimer -->
     <BaseModal
       :open="labelOpen"
       :title="t('parcels.printLabel')"
       :subtitle="t('parcels.labelHint')"
-      size="sm"
+      size="lg"
       @close="labelOpen = false">
-      <div
-        id="cs-label"
-        class="rounded-lg border bg-white p-4 text-black"
-        :style="{ borderColor: 'var(--border-strong)' }">
-        <div class="wrap flex items-start gap-3">
-          <QrCode :value="qrPayload(parcel.reference)" :size="110" />
-
-          <div class="min-w-0 flex-1">
-            <p class="ref font-mono text-[15px] font-bold tracking-wide">{{ parcel.reference }}</p>
-
-            <div class="row mt-1">
-              <p class="lbl text-[9px] uppercase tracking-wide text-neutral-600">
-                {{ t('parcels.recipient') }}
-              </p>
-              <p class="text-xs font-semibold">{{ parcel.recipient.name }}</p>
-              <p class="font-mono text-[11px]">{{ parcel.recipient.phone }}</p>
-            </div>
-
-            <div class="row mt-1">
-              <p class="lbl text-[9px] uppercase tracking-wide text-neutral-600">
-                {{ t('agency.destination') }}
-              </p>
-              <p class="text-xs font-semibold">
-                {{ agencyById(parcel.destinationAgencyId)?.city }} ·
-                {{ parcel.recipient.city }}
-              </p>
-            </div>
-
-            <div class="row mt-1">
-              <p class="text-[11px]">
-                {{ t(`mode.${parcel.mode}`) }} ·
-                {{ formatNumber(parcel.pricing.measure, locale, 2) }}
-                {{ parcel.pricing.unit === 'kg' ? 'kg' : 'CBM' }} ·
-                {{ formatNumber(parcel.quantity, locale) }} × CTN
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
+      <!-- L'étiquette elle-même vit dans son composant : elle sert aussi
+           depuis la liste des colis, après un empotage. -->
+      <ParcelLabel :parcel="parcel" :format="labelFormat" :shipping="shipping" class="mt-3" />
 
       <template #footer>
         <BaseButton variant="ghost" @click="labelOpen = false">{{ t('common.close') }}</BaseButton>
@@ -860,81 +1265,160 @@ function printInvoice() {
       :subtitle="t('parcels.invoiceHint')"
       size="lg"
       @close="invoiceOpen = false">
-      <div id="cs-invoice" class="text-[var(--text-primary)]">
-        <h1>CARGO STAR</h1>
-        <p class="muted">{{ t('parcels.printInvoice') }} · {{ parcel.reference }}</p>
-        <p class="muted">{{ formatDate(parcel.createdAt, locale) }}</p>
+      <!--
+        Facture.
 
-        <table>
-          <tbody>
-            <tr>
-              <th>{{ t('parcels.recipient') }}</th>
-              <td>{{ parcel.recipient.name }}<span v-if="parcel.recipient.phone"> · {{ parcel.recipient.phone }}</span></td>
-            </tr>
-            <tr>
-              <th>{{ t('agency.origin') }} → {{ t('agency.destination') }}</th>
-              <td>
+        Elle est remise au client et peut lui servir de justificatif : elle
+        porte donc ce qu'un justificatif doit porter — un émetteur
+        identifiable, un numéro, une date, le détail du calcul, et ce qui
+        reste dû. Le reste — statut du cycle, photos, journal — appartient à
+        la fiche, pas au document qu'on emporte.
+      -->
+      <div id="cs-invoice">
+        <div class="cs-inv">
+          <header class="cs-inv-head">
+            <div>
+              <BrandMono width="46mm" />
+              <p class="cs-inv-issuer">{{ t('invoice.issuerLine') }}</p>
+            </div>
+
+            <div class="cs-inv-meta">
+              <p class="cs-inv-title">{{ t('invoice.title') }}</p>
+              <p class="cs-inv-no">{{ parcel.reference }}</p>
+              <p>{{ formatDate(parcel.createdAt, locale) }}</p>
+            </div>
+          </header>
+
+          <section class="cs-inv-parties">
+            <div>
+              <p class="cs-inv-lbl">{{ t('invoice.billedTo') }}</p>
+              <p class="cs-inv-strong">{{ parcel.recipient.name }}</p>
+              <p v-if="parcel.recipient.phone">{{ parcel.recipient.phone }}</p>
+              <p v-if="parcel.recipient.email">{{ parcel.recipient.email }}</p>
+              <p>
+                {{ parcel.destinationCity || parcel.recipient.city
+                }}<span v-if="parcel.recipient.country">, {{ parcel.recipient.country }}</span>
+              </p>
+            </div>
+
+            <div>
+              <p class="cs-inv-lbl">{{ t('invoice.shipment') }}</p>
+              <p>
                 {{ agencyById(parcel.originAgencyId)?.city }} →
-                {{ agencyById(parcel.destinationAgencyId)?.city }}
-              </td>
-            </tr>
-            <tr>
-              <th>{{ t('parcels.product') }}</th>
-              <td>{{ parcel.productName || parcel.description }}</td>
-            </tr>
-            <tr>
-              <th>{{ t('parcels.quantity') }}</th>
-              <td class="num">{{ parcel.quantity }}</td>
-            </tr>
-            <tr v-if="shipping?.containerNumber">
-              <th>{{ t('shipping.container') }}</th>
-              <td>{{ shipping.containerNumber }}<span v-if="shipping.carrier"> · {{ shipping.carrier.name }}</span></td>
-            </tr>
-          </tbody>
-        </table>
+                {{ parcel.destinationCity || agencyById(parcel.destinationAgencyId)?.city }}
+              </p>
+              <p>{{ t(`mode.${parcel.mode}`) }}</p>
+              <p v-if="shipping?.containerNumber">
+                {{ t('shipping.container') }} {{ shipping.containerNumber }}
+              </p>
+              <p v-if="parcel.senderName">{{ t('parcels.sender') }} : {{ parcel.senderName }}</p>
+            </div>
+          </section>
 
-        <table>
-          <thead>
-            <tr>
-              <th>{{ t('parcels.breakdown.base') }}</th>
-              <th class="num">{{ t('parcels.total') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>
-                {{ formatNumber(parcel.pricing.measure, locale) }}
-                {{ parcel.pricing.unit === 'kg' ? 'kg' : 'CBM' }}
-                × {{ formatMoney(parcel.pricing.unitRate, locale) }}
-              </td>
-              <td class="num">{{ formatMoney(parcel.pricing.baseAmount, locale) }}</td>
-            </tr>
-            <tr v-if="parcel.pricing.handlingFee">
-              <td>{{ t('parcels.breakdown.handling') }}</td>
-              <td class="num">{{ formatMoney(parcel.pricing.handlingFee, locale) }}</td>
-            </tr>
-            <tr v-if="parcel.pricing.discountAmount">
-              <td>{{ t('parcels.breakdown.discount') }} ({{ parcel.pricing.discountPercent }} %)</td>
-              <td class="num">− {{ formatMoney(parcel.pricing.discountAmount, locale) }}</td>
-            </tr>
-            <tr>
-              <td class="total">{{ t('parcels.breakdown.total') }}</td>
-              <td class="num total">{{ formatMoney(parcel.pricing.total, locale) }}</td>
-            </tr>
-            <tr>
-              <td>{{ t('parcels.paid') }}</td>
-              <td class="num">{{ formatMoney(parcel.payment.paidAmount, locale) }}</td>
-            </tr>
-            <tr>
-              <td class="total">{{ t('parcels.balance') }}</td>
-              <td class="num total">{{ formatMoney(parcel.payment.balance, locale) }}</td>
-            </tr>
-          </tbody>
-        </table>
+          <table class="cs-inv-table">
+            <thead>
+              <tr>
+                <th>{{ t('invoice.designation') }}</th>
+                <th class="num">{{ t('invoice.qty') }}</th>
+                <th class="num">{{ t('invoice.unitPrice') }}</th>
+                <th class="num">{{ t('invoice.amount') }}</th>
+              </tr>
+            </thead>
 
-        <p class="muted" style="margin-top: 14px">
-          {{ t(`payment.${parcel.payment.status}`) }}
-        </p>
+            <tbody>
+              <tr>
+                <td>
+                  <b>{{ parcel.productName || t('parcels.goods') }}</b>
+                  <span class="cs-inv-desc">{{ parcel.description }}</span>
+                </td>
+                <td class="num">
+                  {{ formatNumber(parcel.pricing.measure, locale, 3) }}
+                  {{ parcel.pricing.unit === 'kg' ? 'kg' : 'm³' }}
+                </td>
+                <td class="num">
+                  {{ formatRate(parcel.pricing.unitRate, locale, parcel.pricing.currency) }}
+                </td>
+                <td class="num">
+                  {{ formatMoney(parcel.pricing.baseAmount, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+
+              <tr v-if="parcel.pricing.handlingFee">
+                <td colspan="3">{{ t('parcels.breakdown.handling') }}</td>
+                <td class="num">
+                  {{ formatMoney(parcel.pricing.handlingFee, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+
+              <tr v-if="parcel.pricing.discountAmount">
+                <td colspan="3">
+                  {{ t('parcels.breakdown.discount') }} ({{ parcel.pricing.discountPercent }} %)
+                  <span v-if="parcel.pricing.discountReason" class="cs-inv-desc">
+                    {{ parcel.pricing.discountReason }}
+                  </span>
+                </td>
+                <td class="num">
+                  − {{ formatMoney(parcel.pricing.discountAmount, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+
+              <!-- Le transfert routier a sa propre ligne : le client doit
+                   voir ce qu'il paie pour Bouaké, séparément du maritime. -->
+              <tr v-if="parcel.pricing.transferFee">
+                <td colspan="3">
+                  {{ t('parcels.breakdown.transfer', { city: parcel.destinationCity || '—' }) }}
+                  <span v-if="parcel.transfer?.note" class="cs-inv-desc">
+                    {{ parcel.transfer.note }}
+                  </span>
+                </td>
+                <td class="num">
+                  {{ formatMoney(parcel.pricing.transferFee, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+            </tbody>
+
+            <tfoot>
+              <tr class="cs-inv-total">
+                <td colspan="3">{{ t('parcels.breakdown.total') }}</td>
+                <td class="num">
+                  {{ formatMoney(parcel.pricing.total, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+              <tr>
+                <td colspan="3">{{ t('parcels.paid') }}</td>
+                <td class="num">
+                  {{ formatMoney(parcel.payment.paidAmount, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+              <tr class="cs-inv-total">
+                <td colspan="3">{{ t('parcels.balance') }}</td>
+                <td class="num">
+                  {{ formatMoney(parcel.payment.balance, locale, parcel.pricing.currency) }}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <!-- Les règlements déjà encaissés : c'est ce qui évite qu'un
+               client règle deux fois la même avance. -->
+          <section v-if="parcel.payment.entries.length" class="cs-inv-paid">
+            <p class="cs-inv-lbl">{{ t('invoice.payments') }}</p>
+            <p v-for="entry in parcel.payment.entries" :key="entry.id">
+              {{ formatDate(entry.date, locale) }} ·
+              {{ t(`paymentMethod.${entry.method}`) }} ·
+              {{ formatMoney(entry.amount, locale, parcel.pricing.currency) }}
+              <span v-if="entry.reference">· {{ entry.reference }}</span>
+            </p>
+          </section>
+
+          <footer class="cs-inv-foot">
+            <p class="cs-inv-status">{{ t(`payment.${parcel.payment.status}`) }}</p>
+            <p>{{ t('invoice.terms') }}</p>
+            <p class="cs-inv-fine">
+              {{ t('invoice.reference', { n: parcel.pricing.tariffRevision }) }}
+            </p>
+          </footer>
+        </div>
       </div>
 
       <template #footer>

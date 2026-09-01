@@ -32,7 +32,11 @@ export const PERMISSION_GROUPS = [
   },
   {
     id: 'parcels',
-    permissions: ['parcel.create', 'parcel.edit'],
+    // `parcel.delete` manquait ici alors que le serveur l'exige déjà : le
+    // bouton de suppression restait donc invisible pour tout le monde, y
+    // compris pour un administrateur. Les deux listes doivent rester
+    // identiques — c'est celle du serveur qui fait foi.
+    permissions: ['parcel.create', 'parcel.edit', 'parcel.delete'],
   },
   {
     /**
@@ -76,6 +80,16 @@ export const PERMISSION_GROUPS = [
   {
     id: 'finance',
     permissions: ['pricing.edit', 'payment.record', 'tariffs.edit'],
+  },
+  {
+    /**
+     * Réclamations. Lire la file et y répondre sont deux droits distincts :
+     * un agent de comptoir doit voir ce qui concerne son agence pour ne pas
+     * être pris de court quand le client se présente, sans forcément engager
+     * la maison par une réponse écrite.
+     */
+    id: 'claims',
+    permissions: ['claim.view', 'claim.reply'],
   },
   {
     id: 'network',
@@ -148,6 +162,11 @@ export const ROLES = [
       'import.run',
       'user.view',
       'carrier.manage',
+      // L'agent répond aux réclamations : c'est lui qui a le client au
+      // téléphone. Faire remonter chaque carton ouvert au siège ferait
+      // attendre une semaine ce qui se règle en deux phrases.
+      'claim.view',
+      'claim.reply',
     ],
   },
 ]

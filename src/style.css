@@ -265,10 +265,19 @@ html[lang='zh'] body {
   border: 1px solid var(--border-subtle);
 }
 
+/**
+ * Carte de contenu.
+ *
+ * Le rayon et l'ombre sont ceux de la carte de connexion, en plus discret :
+ * un écran de travail en affiche une douzaine, l'écran d'accueil une seule.
+ * Une ombre franche répétée douze fois fatigue ; ici elle sert juste à
+ * décoller la carte du fond.
+ */
 @utility card {
   background: var(--surface-1);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgb(13 22 56 / 0.04);
 }
 
 /* Tableaux de colisage : l'en-tête reste visible pendant le défilement. */
@@ -292,6 +301,27 @@ html[lang='zh'] body {
 
 @utility animate-in {
   animation: cs-fade-up 0.22s ease-out both;
+}
+
+/* ==========================================================================
+   Tableaux larges — confinement du défilement horizontal
+
+   Un tableau de colisage est plus large que l'écran : il défile dans son
+   cadre. Mais les libellés d'accessibilité de ses boutons d'action
+   (`sr-only`) sont en position absolue, et sans ancêtre positionné leur bloc
+   conteneur devient la page entière. Posés au bout d'un tableau de 62 rem,
+   ils repoussaient le bord droit du document de plus de deux cents pixels :
+   la page entière défilait latéralement alors que seul le tableau aurait dû
+   le faire, et la barre latérale se décalait avec elle.
+
+   Rendre le cadre de défilement positionné le referme sur lui-même : il
+   redevient le bloc conteneur de ses propres descendants absolus. Aucune
+   incidence sur le rendu — seulement sur ce qui déborde.
+   ========================================================================== */
+
+.overflow-x-auto,
+.overflow-auto {
+  position: relative;
 }
 
 @media (prefers-reduced-motion: reduce) {

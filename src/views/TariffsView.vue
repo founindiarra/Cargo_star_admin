@@ -5,7 +5,8 @@ import { useI18n } from 'vue-i18n'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseField from '@/components/ui/BaseField.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
-import { formatDateTime, formatMoney, formatRate } from '@/lib/format'
+import BaseSelect from '@/components/ui/BaseSelect.vue'
+import { DEFAULT_CURRENCY, formatDateTime, formatMoney, formatRate } from '@/lib/format'
 import { computePricing } from '@/lib/parcels'
 import { useAuthStore } from '@/stores/auth'
 import { useParcelsStore } from '@/stores/parcels'
@@ -30,9 +31,24 @@ const form = reactive({
   seaPerCbm: '',
   groupagePerCbm: '',
   airPerKg: '',
-  handlingFee: '',
   globalDiscountPercent: '',
+  currency: DEFAULT_CURRENCY,
 })
+
+/**
+ * Devises acceptées.
+ *
+ * CARGO STAR encaisse en francs CFA — c'est le défaut, et c'est ce que le
+ * client paie au comptoir. Le dollar et l'euro restent offerts parce qu'un
+ * tarif se négocie parfois en devise côté Chine, le yuan pour la même
+ * raison. La liste s'arrête là : une devise inconnue ferait échouer le
+ * formatage des montants sur TOUS les écrans, pas seulement celui-ci.
+ */
+const CURRENCIES = ['XOF', 'USD', 'EUR', 'CNY']
+
+const currencyOptions = computed(() =>
+  CURRENCIES.map((code) => ({ value: code, label: t(`tariffs.currency.${code}`) })),
+)
 
 // Resynchroniser sur le store couvre le premier rendu et le retour après
 // une réinitialisation des données de démonstration.
@@ -42,17 +58,24 @@ watch(
     form.seaPerCbm = String(tariffs.seaPerCbm)
     form.groupagePerCbm = String(tariffs.groupagePerCbm)
     form.airPerKg = String(tariffs.airPerKg)
-    form.handlingFee = String(tariffs.handlingFee)
     form.globalDiscountPercent = String(tariffs.globalDiscountPercent)
+    form.currency = tariffs.currency || DEFAULT_CURRENCY
   },
   { immediate: true, deep: true },
 )
 
+/*
+ * Le barème, champ par champ.
+ *
+ * Pas de frais de dossier : CARGO STAR facture le transport, et rien
+ * d'autre. Le champ existait, il a été retiré — un poste de coût qu'on
+ * n'applique pas mais qui reste saisissable finit par être rempli par
+ * accident, et par se retrouver sur une facture.
+ */
 const FIELDS = [
   { key: 'seaPerCbm', unit: '/ CBM' },
   { key: 'groupagePerCbm', unit: '/ CBM' },
   { key: 'airPerKg', unit: '/ kg' },
-  { key: 'handlingFee', unit: '' },
   { key: 'globalDiscountPercent', unit: '%' },
 ]
 
@@ -75,9 +98,8 @@ const examples = computed(() => {
     seaPerCbm: Number(form.seaPerCbm),
     groupagePerCbm: Number(form.groupagePerCbm),
     airPerKg: Number(form.airPerKg),
-    handlingFee: Number(form.handlingFee),
     globalDiscountPercent: Number(form.globalDiscountPercent),
-    currency: 'USD',
+    currency: form.currency,
     revision: store.tariffs.revision,
   }
 
@@ -93,23 +115,30 @@ const examples = computed(() => {
 
 const saving = ref(false)
 
-function submit() {
+async function submit() {
   if (!valid.value || !editable.value) return
 
   saving.value = true
 
-  const result = store.updateTariffs({
+  const result = await store.updateTariffs({
     seaPerCbm: Number(form.seaPerCbm),
     groupagePerCbm: Number(form.groupagePerCbm),
     airPerKg: Number(form.airPerKg),
-    handlingFee: Number(form.handlingFee),
     globalDiscountPercent: Number(form.globalDiscountPercent),
+    currency: form.currency,
   })
 
   saving.value = false
 
   if (!result.ok) {
-    ui.notify(t('common.unauthorized'), 'error')
+    // Un refus du serveur porte sa cause ; « non autorisé » la masquerait,
+    // et l'agent chercherait un problème de droits qui n'existe pas.
+    ui.notify(
+      result.reason === 'forbidden'
+        ? t('common.unauthorized')
+        : result.error?.message || t('tariffs.saveFailed'),
+      'error',
+    )
     return
   }
 
@@ -150,6 +179,16 @@ function submit() {
               :disabled="!editable"
               :invalid="!(Number(form[field.key]) >= 0)" />
           </BaseField>
+
+          <!-- La devise est un champ du barème, pas un réglage d'affichage :
+               c'est elle qui décide dans quelle monnaie les colis créés
+               ensuite seront facturés, et elle est recopiée sur chacun. -->
+          <BaseField :label="t('tariffs.currencyLabel')" :hint="t('tariffs.currencyHint')">
+            <BaseSelect
+              v-model="form.currency"
+              :options="currencyOptions"
+              :disabled="!editable" />
+          </BaseField>
         </div>
 
         <BaseButton
@@ -179,10 +218,10 @@ function submit() {
             </p>
             <p class="text-[11px] text-[var(--text-muted)]">
               {{ example.pricing.measure }} {{ example.pricing.unit === 'kg' ? 'kg' : 'CBM' }} ×
-              {{ formatRate(example.pricing.unitRate, locale) }}
+              {{ formatRate(example.pricing.unitRate, locale, form.currency) }}
             </p>
             <p class="mt-1.5 text-lg font-extrabold tabular-nums text-[var(--text-primary)]">
-              {{ formatMoney(example.pricing.total, locale) }}
+              {{ formatMoney(example.pricing.total, locale, form.currency) }}
             </p>
           </li>
         </ul>

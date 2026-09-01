@@ -21,7 +21,7 @@ defineEmits(['update:modelValue'])
     :step="step"
     :min="min"
     :aria-invalid="invalid || undefined"
-    class="h-10 w-full rounded-lg border bg-[var(--surface-1)] px-3 text-sm text-[var(--text-primary)] transition-colors placeholder:text-[var(--text-muted)] disabled:opacity-60"
+    class="h-11 w-full rounded-xl border bg-[var(--surface-1)] px-3.5 text-sm text-[var(--text-primary)] transition-colors placeholder:text-[var(--text-muted)] disabled:opacity-60"
     :style="{ borderColor: invalid ? 'var(--state-critical)' : 'var(--border-strong)' }"
     @input="$emit('update:modelValue', $event.target.value)" />
 </template>

@@ -5,12 +5,14 @@ import { RouterLink } from 'vue-router'
 
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
+import DateRangePicker from '@/components/ui/DateRangePicker.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import PagerBar from '@/components/ui/PagerBar.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { AGENCIES, agencyById } from '@/data/agencies'
 import { downloadCsv, stampedName } from '@/lib/export'
 import { formatDateTime, normalize } from '@/lib/format'
+import { describePeriod, isWithin } from '@/lib/period'
 import { STATUSES } from '@/lib/status'
 import { useParcelsStore } from '@/stores/parcels'
 import { useShipmentsStore } from '@/stores/shipments'
@@ -30,6 +32,20 @@ const shipmentsStore = useShipmentsStore()
 const filters = reactive({ query: '', kind: '', status: '', agencyId: '' })
 const page = ref(1)
 const perPage = ref(25)
+
+/**
+ * Plage de dates.
+ *
+ * Le journal remonte à l'ouverture de l'agence : sans borne, la première
+ * page répond à « qu'est-ce qui vient de se passer ? », mais aucune ne
+ * répond à « qu'est-ce qui s'est passé la semaine du 12 ? ».
+ */
+const range = ref({ from: null, to: null })
+
+function onPeriod(event) {
+  range.value = event.range
+  page.value = 1
+}
 
 /** Événements d'expédition, ramenés au même format que ceux des colis. */
 const shipmentEvents = computed(() => {
@@ -86,6 +102,7 @@ const results = computed(() => {
 
   return all
     .filter((entry) => {
+      if (!isWithin(entry.date, range.value)) return false
       if (filters.status && entry.status !== filters.status) return false
       if (filters.agencyId && entry.agencyId !== filters.agencyId) return false
       if (!needle) return true
@@ -132,9 +149,16 @@ const grouped = computed(() => {
   return days
 })
 
+/** Bornes affichées — sert au libellé d'état vide et au nom de l'export. */
+const periodLabel = computed(() => describePeriod(range.value, locale.value))
+
 function exportCsv() {
+  // La période fait partie de l'identité du fichier : deux exports du même
+  // journal sur deux semaines différentes ne doivent pas porter le même nom.
+  const suffix = range.value.from ? `-${range.value.from.toISOString().slice(0, 10)}` : ''
+
   downloadCsv(
-    stampedName('cargo-star-historique'),
+    stampedName(`cargo-star-historique${suffix}`),
     [
       { key: 'date', label: t('history.date'), format: (row) => row.date.slice(0, 19).replace('T', ' ') },
       { key: 'kind', label: t('history.kind'), format: (row) => t(`history.kind${row.kind === 'parcel' ? 'Parcel' : 'Shipment'}`) },
@@ -154,6 +178,10 @@ function exportCsv() {
   <div class="space-y-4">
     <!-- Filtres -->
     <div class="card p-3">
+      <div class="mb-2 border-b pb-2" :style="{ borderColor: 'var(--border-subtle)' }">
+        <DateRangePicker storage-key="history" fallback="30d" @change="onPeriod" />
+      </div>
+
       <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
         <div class="relative xl:col-span-2">
           <svg
@@ -168,7 +196,7 @@ function exportCsv() {
             v-model="filters.query"
             type="search"
             :placeholder="t('history.searchPlaceholder')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
         </div>
 
@@ -191,7 +219,12 @@ function exportCsv() {
 
     <!-- Journal -->
     <div class="card overflow-hidden">
-      <EmptyState v-if="!results.length" :title="t('common.noResults')" :hint="t('history.emptyHint')" />
+      <!-- Une période trop étroite ne se distingue pas d'un filtre trop
+           serré si l'écran dit la même chose dans les deux cas. -->
+      <EmptyState
+        v-if="!results.length"
+        :title="periodLabel ? t('period.empty') : t('common.noResults')"
+        :hint="periodLabel ? t('period.emptyHint') : t('history.emptyHint')" />
 
       <template v-else>
         <div v-for="day in grouped" :key="day.key">

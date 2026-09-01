@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 
@@ -8,12 +8,15 @@ import BarChart from '@/components/charts/BarChart.vue'
 import ChartCard from '@/components/charts/ChartCard.vue'
 import StatTile from '@/components/charts/StatTile.vue'
 import StatusPipeline from '@/components/charts/StatusPipeline.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import DateRangePicker from '@/components/ui/DateRangePicker.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ModeBadge from '@/components/ui/ModeBadge.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import PaymentBadge from '@/components/ui/PaymentBadge.vue'
 import { AGENCIES, agencyById } from '@/data/agencies'
 import { formatCbm, formatDate, formatMoney, formatNumber } from '@/lib/format'
+import { describePeriod } from '@/lib/period'
 import { MODE_COLOR_VAR, STATUS_ICON, isLate, statusColorVar } from '@/lib/status'
 import { useAuthStore } from '@/stores/auth'
 import { useParcelsStore } from '@/stores/parcels'
@@ -32,13 +35,35 @@ const MONTHS = {
   zh: ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'],
 }
 
+/* ------------------------------------------------------------------ */
+/*  Période                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * La plage borne ce qui se **compte** : chiffres clés, répartitions,
+ * volumes.
+ *
+ * Elle ne borne pas ce qui **attend une action** — files de travail,
+ * retards. Un colis enregistré il y a deux mois attend toujours son départ
+ * aujourd'hui ; le masquer parce qu'on regarde la semaine en cours ferait
+ * disparaître du travail réel de l'écran censé le montrer. Les deux blocs
+ * le disent sous leur titre.
+ */
+const range = ref({ from: null, to: null })
+
+function onPeriod(event) {
+  range.value = event.range
+}
+
+const periodLabel = computed(() => describePeriod(range.value, locale.value))
+
 /* --- Chiffres clés --- */
-const stats = computed(() => store.stats)
+const stats = computed(() => store.statsFor(range.value))
 
 /* --- Volume par mode : trois catégories, couleurs assignées dans un ordre
        fixe pour qu'un filtre ne repeigne jamais les survivants. --- */
 const modeItems = computed(() =>
-  Object.entries(store.volumeByMode)
+  Object.entries(store.volumeByModeFor(range.value))
     .map(([mode, volume]) => ({
       label: t(`mode.${mode}`),
       value: Number(volume.toFixed(1)),
@@ -49,7 +74,7 @@ const modeItems = computed(() =>
 
 /* --- Expéditions ouvertes par agence de départ --- */
 const agencyItems = computed(() =>
-  Object.entries(store.openByOrigin)
+  Object.entries(store.openByOriginFor(range.value))
     .map(([id, count]) => ({
       label: agencyById(id)?.city ?? id,
       value: count,
@@ -80,7 +105,7 @@ const trendRows = computed(() =>
   })),
 )
 const statusRows = computed(() =>
-  Object.entries(store.byStatus).map(([status, count]) => ({
+  Object.entries(store.byStatusFor(range.value)).map(([status, count]) => ({
     label: t(`status.${status}`),
     value: count,
   })),
@@ -95,11 +120,11 @@ const statusRows = computed(() =>
  * ce sur quoi l'agence travaille au quotidien. Les conteneurs restent en
  * dessous, avec leurs graphiques.
  */
-const parcelStats = computed(() => parcels.stats)
+const parcelStats = computed(() => parcels.statsFor(range.value))
 
 /** Répartition des colis par étape — chaque cellule ouvre la liste filtrée. */
 const parcelStatusCells = computed(() =>
-  Object.entries(parcels.byStatus).map(([status, count]) => ({ status, count })),
+  Object.entries(parcels.byStatusFor(range.value)).map(([status, count]) => ({ status, count })),
 )
 
 /**
@@ -117,6 +142,13 @@ const network = computed(() => ({
   agencies: auth.seesWholeNetwork ? AGENCIES.length : 1,
 }))
 
+/**
+ * Rien du tout, nulle part — pas seulement sur la période choisie.
+ * On interroge donc les listes complètes, sinon le message apparaîtrait
+ * pour une semaine creuse alors que la base est pleine.
+ */
+const vide = computed(() => parcels.parcels.length === 0 && store.shipments.length === 0)
+
 const chartColumns = computed(() => [
   { key: 'label', label: t('common.details') },
   { key: 'value', label: t('common.total') },
@@ -125,6 +157,52 @@ const chartColumns = computed(() => [
 
 <template>
   <div class="space-y-5">
+    <!-- Période : elle borne les compteurs, pas les files de travail -->
+    <div class="card flex flex-wrap items-center justify-between gap-3 p-3">
+      <DateRangePicker storage-key="dashboard" fallback="30d" @change="onPeriod" />
+
+      <p v-if="periodLabel" class="text-xs text-[var(--text-muted)]">
+        {{ t('dashboard.periodScope') }}
+      </p>
+    </div>
+
+    <!--
+      Premier démarrage : une grille de zéros ne dit pas si le Dashboard
+      fonctionne ou s'il est cassé. Tant que rien n'a été enregistré, on
+      l'écrit, et on donne les deux portes d'entrée.
+    -->
+    <section v-if="vide" class="card overflow-hidden">
+      <div class="flex flex-wrap items-center gap-5 p-5 sm:p-6">
+        <span
+          class="grid size-12 shrink-0 place-items-center rounded-2xl"
+          :style="{ background: 'var(--surface-3)', color: 'var(--icon-accent)' }"
+          aria-hidden="true">
+          <svg class="size-6" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4 8h16v12H4V8Zm0 0 2-4h12l2 4M9 12h6"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round" />
+          </svg>
+        </span>
+
+        <div class="min-w-0 flex-1">
+          <h2 class="text-base font-bold text-[var(--text-primary)]">{{ t('dashboard.emptyTitle') }}</h2>
+          <p class="mt-1 max-w-2xl text-sm text-[var(--text-muted)]">{{ t('dashboard.emptyHint') }}</p>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <RouterLink v-if="auth.allowed('parcel.create')" :to="{ name: 'parcel-new' }">
+            <BaseButton variant="accent" size="sm">{{ t('parcels.createTitle') }}</BaseButton>
+          </RouterLink>
+          <RouterLink v-if="auth.allowed('import.run')" :to="{ name: 'import' }">
+            <BaseButton variant="outline" size="sm">{{ t('nav.import') }}</BaseButton>
+          </RouterLink>
+        </div>
+      </div>
+    </section>
+
     <!-- ======================= Colis ======================= -->
     <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <StatTile
@@ -159,7 +237,12 @@ const chartColumns = computed(() => [
       <header class="flex flex-wrap items-baseline justify-between gap-3">
         <div>
           <h3 class="text-sm font-bold text-[var(--text-primary)]">{{ t('dashboard.queues') }}</h3>
-          <p class="mt-0.5 text-xs text-[var(--text-muted)]">{{ t('dashboard.queuesHint') }}</p>
+          <p class="mt-0.5 text-xs text-[var(--text-muted)]">
+            {{ t('dashboard.queuesHint') }}
+            <!-- Sans cette mention, on croirait que la file suit la période
+                 et on manquerait tout ce qui traîne depuis plus longtemps. -->
+            <span v-if="periodLabel"> · {{ t('dashboard.queuesAllPeriods') }}</span>
+          </p>
         </div>
 
         <RouterLink

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRouter } from 'vue-router'
 
@@ -17,6 +17,7 @@ import { downloadCsv, stampedName } from '@/lib/export'
 import { formatCbm, formatDate, formatMoney, formatNumber } from '@/lib/format'
 import { MODES, STATUSES, isLate } from '@/lib/status'
 import { useAuthStore } from '@/stores/auth'
+import { useCarriersStore } from '@/stores/carriers'
 import { useShipmentsStore } from '@/stores/shipments'
 import { useUiStore } from '@/stores/ui'
 
@@ -75,6 +76,23 @@ const agencyOptions = computed(() =>
 /* ---------------------------------------------------------------- */
 
 const modalOpen = ref(false)
+const carriers = useCarriersStore()
+
+/*
+ * Armateurs et expéditions viennent de la base à l'ouverture de l'écran.
+ * Maersk et MSC remontent en tête : ce sont ceux qu'on rattache le plus
+ * souvent, et dérouler toute la liste pour les atteindre est le genre de
+ * frottement qui fait qu'on ne renseigne plus le conteneur.
+ */
+onMounted(() => {
+  carriers.ensureLoaded()
+  store.load()
+})
+
+const carrierOptions = computed(() =>
+  carriers.visible.map((carrier) => ({ value: carrier.id, label: carrier.name })),
+)
+
 const editingId = ref(null)
 const errors = reactive({})
 
@@ -124,6 +142,7 @@ function validate() {
   Object.keys(errors).forEach((key) => delete errors[key])
 
   if (!form.blNumber.trim()) errors.blNumber = t('common.required')
+  if (!form.carrier) errors.carrier = t('parcels.err.carrierRequired')
   if (!form.etd) errors.etd = t('common.required')
   if (!form.eta) errors.eta = t('common.required')
 
@@ -136,28 +155,55 @@ function validate() {
   return Object.keys(errors).length === 0
 }
 
-function submit() {
+const saving = ref(false)
+
+async function submit() {
   if (!validate()) return
 
   const payload = {
-    ...form,
     blNumber: form.blNumber.trim(),
-    etd: new Date(form.etd).toISOString(),
-    eta: new Date(form.eta).toISOString(),
+    containerNumber: form.containerNumber.trim(),
+    carrier: form.carrier,
+    vessel: form.vessel.trim(),
+    mode: form.mode,
+    originAgencyId: form.originAgencyId,
+    // L'API nomme l'agence d'arrivée `destinationAgencyId` ; l'écran l'appelle
+    // `destAgencyId` depuis toujours. La traduction se fait ici, une fois.
+    destinationAgencyId: form.destAgencyId,
+    etd: form.etd ? new Date(form.etd).toISOString() : '',
+    eta: form.eta ? new Date(form.eta).toISOString() : '',
   }
 
-  if (editingId.value) {
-    store.updateShipment(editingId.value, payload)
-    ui.notify(t('shipments.updated'))
-  } else {
-    const created = store.createShipment(payload)
-    ui.notify(t('shipments.created'))
-    modalOpen.value = false
-    router.push({ name: 'shipment-detail', params: { id: created.id } })
+  saving.value = true
+  const result = editingId.value
+    ? await store.updateShipment(editingId.value, payload)
+    : await store.createShipment(payload)
+  saving.value = false
+
+  if (!result.ok) {
+    // Le serveur vérifie le numéro de conteneur selon la norme ISO 6346 et
+    // refuse un connaissement déjà pris : ses messages disent lequel des
+    // deux, ce qu'un libellé générique ferait perdre.
+    const champs = result.error?.errors ?? {}
+    errors.blNumber = champs.blNumber ?? ''
+    errors.containerNumber = champs.containerNumber ?? ''
+    errors.carrier = champs.carrier ?? ''
+
+    if (!champs.blNumber && !champs.containerNumber && !champs.carrier) {
+      ui.notify(result.error?.message || t('parcels.err.api'), 'error')
+    }
     return
   }
 
   modalOpen.value = false
+
+  if (editingId.value) {
+    ui.notify(t('shipments.updated'))
+    return
+  }
+
+  ui.notify(t('shipments.created'))
+  router.push({ name: 'shipment-detail', params: { id: result.shipment.id } })
 }
 
 /* ---------------------------------------------------------------- */
@@ -166,11 +212,24 @@ function submit() {
 
 const toDelete = ref(null)
 
-function confirmDelete() {
+const deleting = ref(false)
+
+async function confirmDelete() {
   if (!toDelete.value) return
-  store.deleteShipment(toDelete.value.id)
-  ui.notify(t('shipments.deleted'))
+
+  deleting.value = true
+  const result = await store.deleteShipment(toDelete.value.id)
+  deleting.value = false
+
+  if (!result.ok) {
+    // « 12 colis sont rattachés à ce conteneur » en dit plus qu'un refus
+    // muet : le message porte le nombre à détacher.
+    ui.notify(result.error?.message || t('parcels.err.api'), 'error')
+    return
+  }
+
   toDelete.value = null
+  ui.notify(t('shipments.deleted'))
 }
 
 /* ---------------------------------------------------------------- */
@@ -256,7 +315,7 @@ function exportCsv() {
             v-model="filters.query"
             type="search"
             :placeholder="t('common.searchPlaceholder')"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
         </div>
 
@@ -442,8 +501,14 @@ function exportCsv() {
           <BaseInput v-model="form.eta" type="date" :invalid="Boolean(errors.eta)" />
         </BaseField>
 
-        <BaseField :label="t('shipments.carrier')">
-          <BaseInput v-model="form.carrier" placeholder="CMA CGM" />
+        <!-- L'armateur est CHOISI, pas tapé : c'est lui qui détermine la
+             page de suivi du conteneur, et « CMA-CGM » tapé à la main n'y
+             mènerait pas. -->
+        <BaseField :label="t('shipments.carrier')" required :error="errors.carrier">
+          <BaseSelect
+            v-model="form.carrier"
+            :options="carrierOptions"
+            :placeholder="t('shipping.noCarrier')" />
         </BaseField>
 
         <BaseField :label="t('shipments.vessel')">

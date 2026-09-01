@@ -40,29 +40,26 @@ const routes = [
     meta: { titleKey: 'parcels.createTitle', permission: 'parcel.create' },
   },
   {
+    /*
+     * Ouverture d'un colis par sa RÉFÉRENCE.
+     *
+     * C'est l'adresse encodée dans le QR Code de l'étiquette : un téléphone
+     * qui scanne le carton arrive ici, et la vue redirige vers la fiche.
+     * Le chemin est court exprès — il finit imprimé sur une étiquette de
+     * cinq centimètres, où chaque caractère de plus densifie la mire.
+     */
+    path: '/c/:reference',
+    name: 'parcel-by-reference',
+    component: () => import('@/views/ParcelResolveView.vue'),
+    meta: { titleKey: 'nav.parcels' },
+    props: true,
+  },
+  {
     path: '/colis/:id',
     name: 'parcel-detail',
     component: () => import('@/views/ParcelDetailView.vue'),
     meta: { titleKey: 'nav.parcels' },
     props: true,
-  },
-  {
-    path: '/colisage',
-    name: 'packing',
-    component: () => import('@/views/PackingView.vue'),
-    meta: { titleKey: 'nav.packing' },
-  },
-  {
-    path: '/scanner',
-    name: 'scan',
-    component: () => import('@/views/ScanView.vue'),
-    meta: { titleKey: 'nav.scan' },
-  },
-  {
-    path: '/suivi',
-    name: 'tracking',
-    component: () => import('@/views/TrackingView.vue'),
-    meta: { titleKey: 'nav.tracking' },
   },
   {
     // Journal en lecture seule : l'encaissement se fait sur la fiche du
@@ -129,6 +126,23 @@ const routes = [
     name: 'agencies',
     component: () => import('@/views/AgenciesView.vue'),
     meta: { titleKey: 'nav.agencies' },
+  },
+  {
+    /*
+     * Les CLIENTS, à ne pas confondre avec « Utilisateurs » juste en
+     * dessous : celle-là administre le personnel, celle-ci répond à une
+     * question commerciale — qui s'est inscrit, qui revient, qui doit.
+     */
+    path: '/clients',
+    name: 'clients',
+    component: () => import('@/views/ClientsView.vue'),
+    meta: { titleKey: 'nav.clients', permission: 'user.view' },
+  },
+  {
+    path: '/reclamations',
+    name: 'claims',
+    component: () => import('@/views/ClaimsView.vue'),
+    meta: { titleKey: 'nav.claims', permission: 'claim.view' },
   },
   {
     path: '/utilisateurs',

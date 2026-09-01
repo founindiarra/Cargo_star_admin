@@ -20,8 +20,8 @@ const props = defineProps({
 const sizeClass = computed(
   () =>
     ({
-      sm: 'h-8 px-3 text-xs gap-1.5',
-      md: 'h-10 px-4 text-sm gap-2',
+      sm: 'h-9 px-3.5 text-xs gap-1.5',
+      md: 'h-11 px-4.5 text-sm gap-2',
       lg: 'h-12 px-6 text-[15px] gap-2',
     })[props.size],
 )
@@ -43,7 +43,7 @@ const variantClass = computed(
     :type="type"
     :disabled="disabled || loading"
     :class="[
-      'inline-flex items-center justify-center rounded-lg font-semibold transition-colors',
+      'inline-flex items-center justify-center rounded-xl font-semibold transition-colors',
       'disabled:cursor-not-allowed disabled:opacity-50',
       sizeClass,
       variantClass,

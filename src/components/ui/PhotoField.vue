@@ -1,17 +1,25 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+
+import { uploadApi } from '@/lib/api'
 
 /**
  * Photos du produit.
  *
- * Les images sont converties en `data:` URL et gardées en mémoire : cette
- * version du back-office ne dépose rien sur un serveur, et une URL locale
- * (`blob:`) ne survivrait pas au rechargement de la page.
+ * Chaque image part sur le serveur dès qu'elle est choisie, et ce qui est
+ * conservé dans la fiche du colis est son ADRESSE, pas l'image.
  *
- * Le poids est plafonné parce qu'une photo de téléphone dépasse
- * facilement 4 Mo, et qu'une dizaine d'entre elles en mémoire suffisent à
- * faire ramer l'onglet.
+ * Elles étaient auparavant encodées en `data:` URL dans le colis lui-même.
+ * Le procédé tient tant qu'on regarde un colis à la fois, puis s'effondre :
+ * base64 gonfle un fichier d'un tiers, trois photos de 2 Mo font 8 Mo de
+ * texte dans la ligne du colis, et cette ligne est relue à CHAQUE affichage
+ * de la liste — y compris quand personne ne regarde les photos. Une URL, elle,
+ * se met en cache par le navigateur et ne voyage qu'une fois.
+ *
+ * L'envoi peut échouer : réseau coupé, fichier refusé, dossier plein. La
+ * vignette montre alors l'échec au lieu de disparaître en silence — un agent
+ * qui croit avoir joint une photo ne la rejoindra jamais.
  */
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -23,42 +31,82 @@ const emit = defineEmits(['update:modelValue'])
 
 const { t } = useI18n()
 
-const MAX_BYTES = 4 * 1024 * 1024
+const MAX_BYTES = 8 * 1024 * 1024
 const input = ref(null)
 const error = ref('')
 
-function readAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result)
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
+/**
+ * Vignettes en cours d'envoi.
+ *
+ * Elles s'affichent depuis un aperçu local pendant que le fichier monte :
+ * sans elles, choisir une photo ne produirait rien de visible jusqu'à la fin
+ * de l'envoi, et l'agent la choisirait une seconde fois.
+ */
+const pending = ref([])
+
+onBeforeUnmount(() => {
+  for (const item of pending.value) URL.revokeObjectURL(item.preview)
+})
+
+/** Une photo enregistrée est un objet `{ url }` ; on tolère l'URL nue. */
+function srcOf(photo) {
+  return typeof photo === 'string' ? photo : (photo?.url ?? '')
 }
 
 async function onPick(event) {
   error.value = ''
   const files = Array.from(event.target.files ?? [])
-  const room = props.max - props.modelValue.length
+  event.target.value = ''
 
-  if (room <= 0) {
+  const place = props.max - props.modelValue.length - pending.value.length
+
+  if (place <= 0) {
     error.value = t('parcels.photoMax', { n: props.max })
-    event.target.value = ''
     return
   }
 
-  const added = []
-  for (const file of files.slice(0, room)) {
+  const retenus = []
+  for (const file of files.slice(0, place)) {
     if (!file.type.startsWith('image/')) continue
+
     if (file.size > MAX_BYTES) {
       error.value = t('parcels.photoTooBig')
       continue
     }
-    added.push(await readAsDataUrl(file))
+
+    retenus.push(file)
   }
 
-  if (added.length) emit('update:modelValue', [...props.modelValue, ...added])
-  event.target.value = ''
+  if (!retenus.length) return
+
+  const lot = retenus.map((file) => ({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    preview: URL.createObjectURL(file),
+    failed: false,
+  }))
+  pending.value = [...pending.value, ...lot]
+
+  try {
+    const envoyees = await uploadApi.photos(retenus)
+    emit('update:modelValue', [...props.modelValue, ...envoyees])
+    release(lot)
+  } catch (cause) {
+    error.value = cause?.message || t('parcels.photoFailed')
+    // Les vignettes restent, marquées en échec : elles disent quelles photos
+    // n'ont PAS été jointes, ce qu'un retrait silencieux cacherait.
+    for (const item of lot) item.failed = true
+  }
+}
+
+/** Retire des vignettes provisoires et libère leur aperçu. */
+function release(lot) {
+  const ids = new Set(lot.map((item) => item.id))
+  for (const item of lot) URL.revokeObjectURL(item.preview)
+  pending.value = pending.value.filter((item) => !ids.has(item.id))
+}
+
+function dismiss(id) {
+  release(pending.value.filter((item) => item.id === id))
 }
 
 function remove(index) {
@@ -74,10 +122,10 @@ function remove(index) {
     <div class="flex flex-wrap gap-2">
       <figure
         v-for="(photo, index) in modelValue"
-        :key="index"
+        :key="srcOf(photo) || index"
         class="relative size-20 overflow-hidden rounded-lg border"
         :style="{ borderColor: 'var(--border-subtle)' }">
-        <img :src="photo" alt="" class="size-full object-cover" />
+        <img :src="srcOf(photo)" alt="" class="size-full object-cover" />
 
         <button
           v-if="!readonly"
@@ -93,8 +141,33 @@ function remove(index) {
         </button>
       </figure>
 
+      <!-- Envois en cours, et envois manqués -->
+      <figure
+        v-for="item in pending"
+        :key="item.id"
+        class="relative size-20 overflow-hidden rounded-lg border"
+        :style="{ borderColor: item.failed ? 'var(--state-critical)' : 'var(--border-subtle)' }">
+        <img :src="item.preview" alt="" class="size-full object-cover opacity-40" />
+
+        <span
+          v-if="!item.failed"
+          class="absolute inset-0 grid place-items-center text-[10px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+          {{ t('parcels.photoSending') }}
+        </span>
+
+        <button
+          v-else
+          type="button"
+          class="absolute inset-0 grid place-items-center text-[10px] font-bold uppercase tracking-wide text-brand-red-600"
+          :style="{ background: 'rgb(255 255 255 / 0.75)' }"
+          :title="t('common.delete')"
+          @click="dismiss(item.id)">
+          {{ t('parcels.photoFailedShort') }}
+        </button>
+      </figure>
+
       <button
-        v-if="!readonly && modelValue.length < max"
+        v-if="!readonly && modelValue.length + pending.length < max"
         type="button"
         class="grid size-20 place-items-center rounded-lg border border-dashed text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-3)]"
         :style="{ borderColor: 'var(--border-strong)' }"

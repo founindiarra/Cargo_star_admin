@@ -1,0 +1,37 @@
+# API Dashboard Web — CARGO STAR
+#
+# Réécrit /api_web/users/12 vers index.php. Si le module de réécriture est
+# absent sur l'hébergement, l'API reste utilisable par sa forme longue :
+#   index.php?route=users/12
+#
+# `RewriteBase` doit correspondre au chemin RÉEL de ce dossier vu du web.
+# En production, l'API répond sur https://api-cargo.aeemci-ce.ci/api_web/ :
+# le dossier est donc à la racine du domaine, et non sous /api-cargo/.
+# Une base fausse ne casse pas les appels en ?route= — c'est la forme
+# qu'utilise le Dashboard — mais renvoie 404 sur toutes les URL courtes,
+# ce qui se diagnostique très mal.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /api_web/
+
+    # L'en-tête Authorization n'est pas transmis par Apache en CGI : sans
+    # cette ligne, tous les appels authentifiés répondraient 401.
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^(.*)$ index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+</IfModule>
+
+# Les dossiers internes ne se servent pas par le web : seul index.php répond.
+<FilesMatch "\.(php)$">
+    <IfModule mod_authz_core.c>
+        Require all granted
+    </IfModule>
+</FilesMatch>

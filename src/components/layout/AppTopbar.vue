@@ -55,11 +55,15 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
 <template>
   <header
     ref="wrapper"
-    class="sticky top-0 z-20 flex h-16 items-center gap-3 border-b px-4 lg:px-6"
-    :style="{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }">
+    class="sticky top-0 z-20 flex h-[70px] items-center gap-3 border-b px-4 lg:px-6"
+    :style="{
+      background: 'var(--surface-1)',
+      borderColor: 'var(--border-subtle)',
+      boxShadow: '0 1px 2px rgb(13 22 56 / 0.04)',
+    }">
     <button
       type="button"
-      class="grid size-9 place-items-center rounded-lg border lg:hidden"
+      class="grid size-10 place-items-center rounded-xl border lg:hidden"
       :style="{ borderColor: 'var(--border-strong)' }"
       @click="ui.toggleSidebar()">
       <span class="sr-only">Menu</span>
@@ -69,7 +73,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
     </button>
 
     <div class="min-w-0 flex-1">
-      <h1 class="truncate text-base font-bold text-[var(--text-primary)]">{{ title }}</h1>
+      <h1 class="truncate text-lg font-extrabold tracking-tight text-[var(--text-primary)]">{{ title }}</h1>
       <p v-if="auth.agency" class="truncate text-[11px] text-[var(--text-muted)]">
         {{ auth.seesWholeNetwork ? t('agency.all') : `${auth.agency.city} · ${auth.agency.country}` }}
       </p>
@@ -80,7 +84,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
     <div class="relative">
       <button
         type="button"
-        class="flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-sm transition-colors hover:bg-[var(--surface-3)]"
+        class="flex h-10 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition-colors hover:bg-[var(--surface-3)]"
         :style="{ borderColor: 'var(--border-strong)' }"
         @click="langOpen = !langOpen; menuOpen = false">
         <span aria-hidden="true">{{ currentLang.flag }}</span>
@@ -89,7 +93,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
 
       <ul
         v-if="langOpen"
-        class="animate-in absolute right-0 top-11 w-44 overflow-hidden rounded-xl border py-1"
+        class="animate-in absolute right-0 top-12 w-48 overflow-hidden rounded-xl border py-1"
         :style="{
           background: 'var(--surface-1)',
           borderColor: 'var(--border-subtle)',
@@ -112,11 +116,11 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
     <div class="relative">
       <button
         type="button"
-        class="flex h-9 items-center gap-2 rounded-lg border pl-1.5 pr-2.5 transition-colors hover:bg-[var(--surface-3)]"
+        class="flex h-10 items-center gap-2 rounded-xl border pl-1.5 pr-3 transition-colors hover:bg-[var(--surface-3)]"
         :style="{ borderColor: 'var(--border-strong)' }"
         @click="menuOpen = !menuOpen; langOpen = false">
         <span
-          class="grid size-6 place-items-center rounded-md text-[10px] font-bold text-white"
+          class="grid size-7 place-items-center rounded-lg text-[11px] font-bold text-white"
           :style="{ background: 'var(--color-navy-800)' }"
           aria-hidden="true">
           {{ initials }}
@@ -126,7 +130,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onClickOutside))
 
       <div
         v-if="menuOpen"
-        class="animate-in absolute right-0 top-11 w-60 overflow-hidden rounded-xl border"
+        class="animate-in absolute right-0 top-12 w-64 overflow-hidden rounded-xl border"
         :style="{
           background: 'var(--surface-1)',
           borderColor: 'var(--border-subtle)',

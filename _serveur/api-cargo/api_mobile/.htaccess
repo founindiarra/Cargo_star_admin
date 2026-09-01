@@ -1,0 +1,31 @@
+# API Mobile — CARGO STAR
+#
+# L'application appelle directement les fichiers PHP :
+#   …/api-cargo/api_mobile/api/login.php?action=login
+# Il n'y a donc rien à réécrire, et ce fichier ne sert qu'à deux choses.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # LA ligne importante. Apache en CGI/FastCGI — le cas de la plupart des
+    # hébergements mutualisés — ne transmet pas l'en-tête « Authorization »
+    # à PHP. Sans elle, la connexion réussit puis TOUS les appels suivants
+    # répondent 401 « session invalide », ce qui ressemble à s'y méprendre à
+    # un problème de mot de passe.
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+
+<IfModule mod_setenvif.c>
+    # Même chose, par un autre chemin : certains hébergeurs honorent celui-ci
+    # et pas l'autre. Les deux ensemble ne se gênent pas.
+    SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+</IfModule>
+
+# Pas de listing : arriver sur le dossier doit tomber sur index.php.
+Options -Indexes
+DirectoryIndex index.php

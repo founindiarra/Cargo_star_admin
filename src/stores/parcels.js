@@ -3,19 +3,17 @@ import { computed, ref } from 'vue'
 
 import { PARCEL_NOTIFICATIONS, PARCEL_SEED, DEFAULT_TARIFFS } from '@/data/parcels'
 import {
-  applyDiscount,
   buildPayment,
-  clearOverride,
   computePricing,
   generateReference,
   normalizeQuery,
   isUnpriced,
-  overrideTotal,
   parcelFromApi,
   parseScanned,
 } from '@/lib/parcels'
 import { normalize } from '@/lib/format'
-import { parcelsApi } from '@/lib/api'
+import { filterByPeriod } from '@/lib/period'
+import { parcelsApi, tariffsApi } from '@/lib/api'
 import { ALL_STATUSES, STATUSES, isRegression, lifecycleFor, nextStatus, statusRank } from '@/lib/status'
 import { canApplyStatus } from '@/lib/roles'
 import { useAuthStore } from './auth'
@@ -67,19 +65,63 @@ export const useParcelsStore = defineStore('parcels', () => {
    */
   async function loadAwaiting() {
     try {
-      const rows = await parcelsApi.awaiting()
-      const announced = rows.map(parcelFromApi)
-
-      // Fusion par identifiant : un colis déjà connu est remplacé par sa
-      // version en base, jamais ajouté deux fois.
-      const known = new Map(parcels.value.map((parcel) => [String(parcel.id), parcel]))
-      for (const parcel of announced) known.set(String(parcel.id), parcel)
-
-      parcels.value = Array.from(known.values())
+      merge((await parcelsApi.awaiting()).map(parcelFromApi))
     } catch {
       // Serveur injoignable : le Dashboard garde ce qu'il a. Une liste
       // amputée vaut mieux qu'un écran en erreur.
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  Chargement depuis la base                                        */
+  /* ---------------------------------------------------------------- */
+
+  const loading = ref(false)
+  const loadError = ref(null)
+  const loadedAt = ref(null)
+
+  /**
+   * Rapatrie TOUS les colis, et le barème avec eux.
+   *
+   * C'est ce qui fait que deux agents au même comptoir voient la même
+   * liste, qu'un colis enregistré au téléphone apparaît ici, et qu'une
+   * saisie ne disparaît pas avec l'onglet qui l'a créée. Le barème suit le
+   * même chemin, et pour la même raison : un tarif au mètre cube saisi sur
+   * un poste doit s'appliquer au colis enregistré sur le poste d'à côté.
+   */
+  async function load({ force = false } = {}) {
+    // Sans cette garde, les écrans qui appellent `load()` à l'ouverture
+    // lanceraient autant de requêtes identiques en parallèle.
+    if (loading.value) return
+    if (!force && loadedAt.value && Date.now() - loadedAt.value < 15000) return
+
+    loading.value = true
+    loadError.value = null
+
+    try {
+      const [page, bareme] = await Promise.all([
+        parcelsApi.list({ perPage: 200 }),
+        tariffsApi.current().catch(() => null),
+      ])
+
+      // Remplacement, et non fusion : un colis supprimé en base doit
+      // disparaître d'ici aussi, ce qu'une fusion ne ferait jamais.
+      parcels.value = page.parcels.map(parcelFromApi)
+      if (bareme) tariffs.value = { ...tariffs.value, ...bareme }
+
+      loadedAt.value = Date.now()
+    } catch (error) {
+      loadError.value = error
+    } finally {
+      loading.value = false
+    }
+  }
+
+  /** Insère ou remplace des colis venus du serveur, sans doublon. */
+  function merge(incoming) {
+    const connus = new Map(parcels.value.map((parcel) => [String(parcel.id), parcel]))
+    for (const parcel of incoming) connus.set(String(parcel.id), parcel)
+    parcels.value = Array.from(connus.values())
   }
 
   /* ---------------------------------------------------------------- */
@@ -180,8 +222,28 @@ export const useParcelsStore = defineStore('parcels', () => {
   /*  Statistiques                                                     */
   /* ---------------------------------------------------------------- */
 
-  const stats = computed(() => {
-    const list = visible.value
+  /**
+   * Colis visibles tombant dans une plage de dates.
+   *
+   * La date qui fait foi est celle d'enregistrement : c'est la seule que
+   * tout colis possède, quelle que soit son étape. Se caler sur la date de
+   * départ ferait disparaître des compteurs tout ce qui n'est pas encore
+   * parti — précisément ce qui demande du travail.
+   *
+   * Une plage vide rend la liste entière : les écrans qui n'ont pas de
+   * sélecteur de période continuent de tout voir, sans rien changer.
+   */
+  function inPeriod(range) {
+    return filterByPeriod(visible.value, range, (parcel) => parcel.createdAt)
+  }
+
+  /**
+   * Les statistiques sont calculées sur une **liste** et non sur `visible` :
+   * le tableau de bord peut ainsi les redemander sur une période sans que la
+   * formule existe en deux exemplaires, l'un des deux finissant toujours par
+   * dériver de l'autre.
+   */
+  function statsOf(list) {
     const due = list.reduce((sum, parcel) => sum + parcel.pricing.total, 0)
     const paid = list.reduce((sum, parcel) => sum + parcel.payment.paidAmount, 0)
 
@@ -200,33 +262,52 @@ export const useParcelsStore = defineStore('parcels', () => {
       ).size,
       guests: list.filter((parcel) => parcel.recipient.kind === 'guest').length,
     }
-  })
+  }
 
-  /** Nombre de colis par statut, dans l'ordre du cycle. */
-  const byStatus = computed(() => {
+  const stats = computed(() => statsOf(visible.value))
+
+  /** Les mêmes chiffres, bornés à une période. */
+  function statsFor(range) {
+    return statsOf(inPeriod(range))
+  }
+
+  function byStatusOf(list) {
     const counts = {}
     // `ALL_STATUSES` et non `STATUSES` : « À recevoir » doit avoir sa case
     // même à zéro, sinon le compteur serait `undefined` et la tuile
     // afficherait un vide là où on attend un chiffre.
     for (const status of ALL_STATUSES) counts[status] = 0
-    for (const parcel of visible.value) {
+    for (const parcel of list) {
       if (counts[parcel.status] !== undefined) counts[parcel.status] += 1
     }
     return counts
-  })
+  }
+
+  /** Nombre de colis par statut, dans l'ordre du cycle. */
+  const byStatus = computed(() => byStatusOf(visible.value))
+
+  function byStatusFor(range) {
+    return byStatusOf(inPeriod(range))
+  }
+
+  function workQueuesOf(list) {
+    return STATUSES.slice(1).map((status) => ({
+      status,
+      count: list.filter((parcel) => nextStatus(parcel.status) === status).length,
+      allowed: canApplyStatus(auth.role, status),
+    }))
+  }
 
   /**
    * Files de travail : combien de colis attendent chaque étape, et le rôle
    * courant a-t-il le droit de l'appliquer. La préparation n'y figure pas :
    * elle ne s'attend pas, elle se décide à l'enregistrement.
    */
-  const workQueues = computed(() =>
-    STATUSES.slice(1).map((status) => ({
-      status,
-      count: visible.value.filter((parcel) => nextStatus(parcel.status) === status).length,
-      allowed: canApplyStatus(auth.role, status),
-    })),
-  )
+  const workQueues = computed(() => workQueuesOf(visible.value))
+
+  function workQueuesFor(range) {
+    return workQueuesOf(inPeriod(range))
+  }
 
   /** Volume ou poids cumulé par mode — la mesure suit l'unité du mode. */
   const measureByMode = computed(() => {
@@ -313,7 +394,54 @@ export const useParcelsStore = defineStore('parcels', () => {
    * vigueur. Un destinataire sans compte reçoit une référence de suivi :
    * c'est le seul lien qu'il aura avec son colis.
    */
-  function createParcel(input) {
+  async function createParcel(input) {
+    if (!auth.allowed('parcel.create')) return { ok: false, reason: 'forbidden' }
+
+    /*
+     * Le colis naît en base, jamais dans le navigateur seul.
+     *
+     * Un colis enregistré uniquement ici serait invisible du deuxième poste
+     * du comptoir, du téléphone de l'agent et de l'espace du client — et
+     * perdu à la fermeture de l'onglet. Mieux vaut refuser l'enregistrement
+     * en disant pourquoi que faire croire à une saisie qui n'existe nulle
+     * part.
+     */
+    try {
+      const row = await parcelsApi.create({
+        productName: input.productName ?? '',
+        description: input.description,
+        quantity: Number(input.quantity) || 1,
+        declaredCost: Number(input.declaredCost) || 0,
+        photos: input.photos ?? [],
+        senderName: input.senderName ?? '',
+        recipient: input.recipient,
+        originAgencyId: input.originAgencyId,
+        destinationAgencyId: input.destinationAgencyId,
+        destinationCity: input.destinationCity ?? '',
+        transferFee: Number(input.transferFee) || 0,
+        transferNote: input.transferNote ?? '',
+        mode: input.mode,
+        cbm: input.cbm ?? null,
+        weightKg: input.weightKg ?? null,
+        preparationSkipped: Boolean(input.preparationSkipped),
+        shipmentId: input.shipmentId || undefined,
+      })
+
+      const parcel = parcelFromApi(row)
+      parcels.value.unshift(parcel)
+      return { ok: true, parcel }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+  }
+
+  /**
+   * Création purement locale.
+   *
+   * Ne sert plus au comptoir — elle reste le chemin qu'empruntent les
+   * parcours de vérification, qui tournent sans serveur.
+   */
+  function createParcelLocally(input) {
     if (!auth.allowed('parcel.create')) return { ok: false, reason: 'forbidden' }
 
     const reference = generateReference(parcels.value.map((parcel) => parcel.reference))
@@ -373,7 +501,72 @@ export const useParcelsStore = defineStore('parcels', () => {
     return { ok: true, parcel }
   }
 
-  function updateParcel(id, patch) {
+  async function updateParcel(id, patch) {
+    if (!auth.allowed('parcel.edit')) return { ok: false, reason: 'forbidden' }
+
+    const parcel = byId(id)
+    if (!parcel) return { ok: false, reason: 'notFound' }
+
+    try {
+      const frais = parcelFromApi(await parcelsApi.update(id, patch))
+
+      // On remplace le CONTENU de l'objet, pas l'objet : les vues ouvertes
+      // en tiennent déjà une référence, et la remplacer les laisserait sur
+      // l'ancienne version.
+      Object.assign(parcel, frais)
+      return { ok: true, parcel }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+  }
+
+  /**
+   * Attribue un conteneur à plusieurs colis.
+   *
+   * Les lignes touchées sont rechargées depuis la base plutôt que rafistolées
+   * localement : le serveur a pu en refuser certaines — hors périmètre,
+   * introuvables — et deviner lesquelles ici finirait par afficher un
+   * conteneur sur un colis qui ne l'a pas reçu.
+   */
+  async function assignContainer(ids, input) {
+    if (!auth.allowed('parcel.edit')) return { ok: false, reason: 'forbidden' }
+    if (!ids.length) return { ok: false, reason: 'empty' }
+
+    try {
+      const resultat = await parcelsApi.assignContainer(ids, input)
+      await load({ force: true })
+      return { ok: true, ...resultat }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+  }
+
+  /**
+   * Supprime un colis.
+   *
+   * Côté serveur, la ligne est MARQUÉE supprimée et non effacée : le colis
+   * quitte les listes et les compteurs, mais qui l'a supprimé, quand et
+   * pourquoi restent lisibles. Ici, on le retire de la liste locale sans
+   * attendre un rechargement complet — l'agent vient de confirmer, il doit
+   * le voir disparaître.
+   */
+  async function removeParcel(id, reason) {
+    if (!auth.allowed('parcel.delete')) return { ok: false, reason: 'forbidden' }
+
+    const parcel = byId(id)
+    if (!parcel) return { ok: false, reason: 'notFound' }
+
+    try {
+      await parcelsApi.remove(id, reason)
+      parcels.value = parcels.value.filter((item) => String(item.id) !== String(id))
+      return { ok: true, reference: parcel.reference }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+  }
+
+  /** Modification locale — le chemin des parcours de vérification. */
+  function updateParcelLocally(id, patch) {
     if (!auth.allowed('parcel.edit')) return { ok: false, reason: 'forbidden' }
 
     const parcel = byId(id)
@@ -427,7 +620,20 @@ export const useParcelsStore = defineStore('parcels', () => {
    * colis, l'étape déjà enregistrée — l'alerte partie chez le client ne se
    * rattrape pas — et le rôle qui n'a pas le droit de la poser.
    */
-  function updateStatus(id, { status, date, note, viaScan = false, viaBatch = false } = {}) {
+  /**
+   * Pose une étape sur le colis.
+   *
+   * Les contrôles locaux — étape hors cycle, déjà posée, rôle insuffisant —
+   * restent en tête : ils répondent instantanément et évitent un
+   * aller-retour pour un refus prévisible. Mais c'est le SERVEUR qui fait
+   * foi : c'est lui qui écrit l'événement, recalcule le statut et
+   * enregistre le retrait. Sans cet appel, marquer un colis « Retiré »
+   * n'aurait duré que le temps de l'onglet.
+   */
+  async function updateStatus(
+    id,
+    { status, date, note, collectedBy, viaScan = false, viaBatch = false } = {},
+  ) {
     const parcel = byId(id)
     if (!parcel) return { ok: false, reason: 'notFound' }
 
@@ -439,39 +645,30 @@ export const useParcelsStore = defineStore('parcels', () => {
     }
     if (!canApplyStatus(auth.role, status)) return { ok: false, reason: 'forbidden' }
 
-    const now = new Date().toISOString()
-
-    parcel.events = [
-      ...parcel.events,
-      {
-        id: nextId('evt'),
+    let frais
+    try {
+      frais = parcelFromApi(await parcelsApi.setStatus(id, {
         status,
-        date: date ? new Date(date).toISOString() : now,
-        recordedAt: now,
-        agencyId:
-          statusRank(status) >= statusRank('arrived')
-            ? parcel.destinationAgencyId
-            : parcel.originAgencyId,
-        agentName: agentName(),
-        note: note || null,
-        viaBatch,
+        date,
+        note,
+        collectedBy,
         viaScan,
-      },
-    ].sort((a, b) => statusRank(a.status) - statusRank(b.status))
+        viaBatch,
+      }))
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
 
-    // Le statut affiché est l'étape la plus avancée atteinte : reposer une
-    // étape ancienne oubliée ne doit pas faire reculer le colis.
-    parcel.status = parcel.events.reduce(
-      (best, event) => (statusRank(event.status) > statusRank(best) ? event.status : best),
-      parcel.events[0].status,
-    )
+    // Le contenu est remplacé, pas l'objet : les vues ouvertes en tiennent
+    // déjà une référence, et la remplacer les laisserait sur l'ancienne.
+    Object.assign(parcel, frais)
 
     const alert = {
       id: nextId('pntf'),
       parcelId: parcel.id,
       reference: parcel.reference,
       status,
-      sentAt: now,
+      sentAt: new Date().toISOString(),
       channel: 'push',
       recipient: parcel.recipient.name,
       delivered: true,
@@ -515,10 +712,24 @@ export const useParcelsStore = defineStore('parcels', () => {
     return { willApply, willSkip }
   }
 
-  function applyBatch(ids, { status: target, date, note } = {}) {
+  /**
+   * Pose la même étape sur plusieurs colis.
+   *
+   * Un seul appel au serveur pour tout le lot, et non un par colis : à
+   * cinquante colis, cinquante allers-retours prendraient une minute et
+   * laisseraient le lot à moitié traité si la connexion lâche en chemin.
+   *
+   * Les colis sont ensuite rechargés depuis la base plutôt que rafistolés
+   * ici : le serveur a pu en refuser certains, et deviner lesquels
+   * finirait par afficher une étape qu'aucun colis n'a reçue.
+   */
+  async function applyBatch(ids, { status: target, date, note } = {}) {
     if (!auth.allowed('batch.apply')) return { ok: false, reason: 'forbidden' }
 
-    const applied = []
+    // « next » fait avancer chaque colis d'une étape : un lot mélange
+    // souvent des colis qui ne sont pas au même point. On le résout ici,
+    // colis par colis, puis on groupe par étape visée.
+    const parEtape = new Map()
     const skipped = []
 
     for (const id of ids) {
@@ -526,15 +737,37 @@ export const useParcelsStore = defineStore('parcels', () => {
       if (!parcel) continue
 
       const status = target === 'next' ? nextStatus(parcel.status) : target
+
       if (!status) {
         skipped.push({ parcel, reason: 'collected' })
         continue
       }
 
-      const result = updateStatus(id, { status, date, note, viaBatch: true })
-      if (result.ok) applied.push({ parcel, status })
-      else skipped.push({ parcel, reason: result.reason })
+      if (!parEtape.has(status)) parEtape.set(status, [])
+      parEtape.get(status).push(parcel)
     }
+
+    const applied = []
+
+    for (const [status, lot] of parEtape) {
+      try {
+        const resultat = await parcelsApi.batch(
+          lot.map((parcel) => parcel.id),
+          { status, note },
+        )
+
+        const refuses = new Set(resultat.refused.map((ligne) => String(ligne.id)))
+
+        for (const parcel of lot) {
+          if (refuses.has(String(parcel.id))) skipped.push({ parcel, reason: 'outOfCycle' })
+          else applied.push({ parcel, status })
+        }
+      } catch (error) {
+        for (const parcel of lot) skipped.push({ parcel, reason: 'api', error })
+      }
+    }
+
+    if (applied.length) await load({ force: true })
 
     return { ok: true, applied, skipped, alerts: applied.length }
   }
@@ -543,47 +776,64 @@ export const useParcelsStore = defineStore('parcels', () => {
   /*  Écriture — tarification et paiement                              */
   /* ---------------------------------------------------------------- */
 
+  /**
+   * Tarification : remise, prix imposé, tarif négocié.
+   *
+   * Les trois passent par le même point d'entrée du serveur parce qu'ils
+   * produisent une seule et même chose : une nouvelle tarification, motivée
+   * et datée. C'est lui qui recalcule, et lui qui garde la trace — sans
+   * l'appel, un geste commercial ne durerait que le temps de l'onglet.
+   */
+  async function applyPricing(id, patch) {
+    if (!auth.allowed('pricing.edit')) return { ok: false, reason: 'forbidden' }
+
+    const parcel = byId(id)
+    if (!parcel) return { ok: false, reason: 'notFound' }
+
+    try {
+      Object.assign(parcel, parcelFromApi(await parcelsApi.setPricing(id, patch)))
+      return { ok: true, parcel }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
+  }
+
+  /** Remise en pourcentage — un geste ponctuel sur le total. */
   function setDiscount(id, percent, reason) {
-    if (!auth.allowed('pricing.edit')) return { ok: false, reason: 'forbidden' }
-
-    const parcel = byId(id)
-    if (!parcel) return { ok: false, reason: 'notFound' }
-
-    parcel.pricing = applyDiscount(parcel.pricing, Number(percent), reason, agentName())
-    parcel.payment = buildPayment(parcel.pricing.total, parcel.payment.entries)
-    return { ok: true, parcel }
+    return applyPricing(id, { reason, discountPercent: Number(percent) })
   }
 
+  /** Prix imposé — le montant final, quel que soit le calcul. */
   function setManualTotal(id, total, reason) {
-    if (!auth.allowed('pricing.edit')) return { ok: false, reason: 'forbidden' }
-
-    const parcel = byId(id)
-    if (!parcel) return { ok: false, reason: 'notFound' }
-
-    parcel.pricing = overrideTotal(parcel.pricing, Number(total), reason, agentName())
-    parcel.payment = buildPayment(parcel.pricing.total, parcel.payment.entries)
-    return { ok: true, parcel }
+    return applyPricing(id, { reason, manualTotal: Number(total) })
   }
 
-  function clearManualTotal(id) {
-    if (!auth.allowed('pricing.edit')) return { ok: false, reason: 'forbidden' }
+  /** Retour au montant calculé : le prix imposé est levé. */
+  function clearManualTotal(id, reason = 'Retour au montant calculé') {
+    return applyPricing(id, { reason, manualTotal: 0 })
+  }
 
-    const parcel = byId(id)
-    if (!parcel) return { ok: false, reason: 'notFound' }
-
-    parcel.pricing = clearOverride(parcel.pricing)
-    parcel.payment = buildPayment(parcel.pricing.total, parcel.payment.entries)
-    return { ok: true, parcel }
+  /**
+   * Tarif négocié — le prix au mètre cube, ou au kilo, consenti à ce client.
+   *
+   * Distinct de la remise : il change le prix de l'UNITÉ, donc le montant
+   * suit le volume. C'est ce qu'on annonce au comptoir — « pour vous,
+   * 40 000 le cube » — et c'est le premier chiffre que le client vérifiera
+   * sur sa facture.
+   */
+  function setUnitRate(id, rate, reason) {
+    return applyPricing(id, { reason, unitRate: rate === null || rate === '' ? null : Number(rate) })
   }
 
   /**
    * Enregistre un encaissement.
    *
-   * Le montant est plafonné au solde : un versement supérieur produirait
-   * un solde négatif, qu'aucun écran ne sait présenter et qu'aucune caisse
-   * ne reconnaîtrait.
+   * Les contrôles locaux évitent un aller-retour pour un refus prévisible ;
+   * c'est le serveur qui écrit le règlement et recalcule le solde. Le
+   * montant est plafonné au solde de son côté : un versement supérieur
+   * produirait un solde négatif, qu'aucune caisse ne reconnaîtrait.
    */
-  function recordPayment(id, amount, method, reference = '') {
+  async function recordPayment(id, amount, method, reference = '') {
     if (!auth.allowed('payment.record')) return { ok: false, reason: 'forbidden' }
 
     const parcel = byId(id)
@@ -593,17 +843,15 @@ export const useParcelsStore = defineStore('parcels', () => {
     if (!Number.isFinite(value) || value <= 0) return { ok: false, reason: 'amount' }
     if (parcel.payment.balance <= 0) return { ok: false, reason: 'settled' }
 
-    const entry = {
-      id: nextId('pay'),
-      amount: Number(Math.min(value, parcel.payment.balance).toFixed(2)),
-      date: new Date().toISOString(),
-      method,
-      agentName: agentName(),
-      reference: reference || null,
+    try {
+      Object.assign(
+        parcel,
+        parcelFromApi(await parcelsApi.addPayment(id, { amount: value, method, reference })),
+      )
+      return { ok: true, parcel }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
     }
-
-    parcel.payment = buildPayment(parcel.pricing.total, [...parcel.payment.entries, entry])
-    return { ok: true, parcel, entry }
   }
 
   /* ---------------------------------------------------------------- */
@@ -617,19 +865,29 @@ export const useParcelsStore = defineStore('parcels', () => {
    * été annoncé au client, et `tariffRevision` dit sur quel barème il
    * reposait. Seuls les colis suivants utilisent les nouveaux tarifs.
    */
-  function updateTariffs(patch) {
+  async function updateTariffs(patch) {
     if (!auth.allowed('tariffs.edit')) return { ok: false, reason: 'forbidden' }
 
-    tariffs.value = {
+    const propose = {
       ...tariffs.value,
       ...patch,
       globalDiscountPercent: Math.min(100, Math.max(0, Number(patch.globalDiscountPercent ?? 0))),
-      revision: tariffs.value.revision + 1,
-      updatedAt: new Date().toISOString(),
-      updatedBy: agentName(),
     }
 
-    return { ok: true, tariffs: tariffs.value }
+    /*
+     * Le barème vit en base, pas dans le navigateur.
+     *
+     * Un tarif enregistré ici seulement ne s'appliquerait qu'aux colis
+     * saisis sur CE poste : deux agents annonceraient deux prix pour le même
+     * mètre cube, et personne ne saurait lequel fait foi.
+     */
+    try {
+      const enregistre = await tariffsApi.save(propose)
+      tariffs.value = { ...tariffs.value, ...enregistre }
+      return { ok: true, tariffs: tariffs.value }
+    } catch (error) {
+      return { ok: false, reason: 'api', error }
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -697,21 +955,30 @@ export const useParcelsStore = defineStore('parcels', () => {
     byReference,
     search,
     stats,
+    statsFor,
     byStatus,
+    byStatusFor,
     workQueues,
+    workQueuesFor,
+    inPeriod,
     measureByMode,
     amountByOrigin,
     volumeByMonth,
     recent,
     activity,
     createParcel,
+    createParcelLocally,
     updateParcel,
+    updateParcelLocally,
+    assignContainer,
+    removeParcel,
     addPhotos,
     removePhoto,
     updateStatus,
     previewBatch,
     applyBatch,
     setDiscount,
+    setUnitRate,
     setManualTotal,
     clearManualTotal,
     recordPayment,
@@ -720,6 +987,9 @@ export const useParcelsStore = defineStore('parcels', () => {
     trackReference,
     lookupRecipient,
     loadAwaiting,
+    load,
+    loading,
+    loadError,
     resetData,
   }
 })

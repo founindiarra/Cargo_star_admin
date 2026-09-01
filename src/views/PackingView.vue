@@ -201,7 +201,7 @@ function exportPacking() {
               v-model="filters.query"
               type="search"
               :placeholder="t('parcels.searchPlaceholder')"
-              class="h-10 w-full rounded-lg border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              class="h-11 w-full rounded-xl border bg-[var(--surface-1)] pl-9 pr-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               :style="{ borderColor: 'var(--border-strong)' }" />
           </div>
 

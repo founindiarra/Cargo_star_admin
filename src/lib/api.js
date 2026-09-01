@@ -119,7 +119,7 @@ function url(path, query) {
   return target.toString()
 }
 
-async function send(path, { method = 'GET', query, body, auth = true } = {}) {
+async function send(path, { method = 'GET', query, body, form, auth = true } = {}) {
   let httpMethod = method
   const params = { ...(query ?? {}) }
 
@@ -134,6 +134,9 @@ async function send(path, { method = 'GET', query, body, auth = true } = {}) {
     // de voir, depuis l'application Mobile, qu'un geste vient d'ici.
     'X-Cargo-Source': 'web',
   }
+  // Un corps `FormData` ne prend PAS d'en-tête de type : le navigateur écrit
+  // lui-même `multipart/form-data; boundary=…`, et le lui imposer produirait
+  // un corps que le serveur ne saurait pas redécouper.
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`
 
@@ -142,7 +145,7 @@ async function send(path, { method = 'GET', query, body, auth = true } = {}) {
     response = await fetch(url(path, params), {
       method: httpMethod,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: form ?? (body === undefined ? undefined : JSON.stringify(body)),
     })
   } catch {
     // Une panne réseau et une erreur applicative n'appellent pas la même
@@ -231,6 +234,8 @@ export const api = {
   put: (path, body, query) => withRenewal(path, { method: 'PUT', body, query }),
   patch: (path, body, query) => withRenewal(path, { method: 'PATCH', body, query }),
   del: (path, query) => withRenewal(path, { method: 'DELETE', query }),
+  /** Envoi de fichiers — le corps est un `FormData`, pas du JSON. */
+  upload: (path, formData) => withRenewal(path, { method: 'POST', form: formData }),
   /** Appel sans jeton — connexion. */
   anon: (path, body) => send(path, { method: 'POST', body, auth: false }),
   /** Adresse effective, utile pour un message de diagnostic. */
@@ -480,16 +485,467 @@ export const shippingApi = {
   },
 }
 
+/* ------------------------------------------------------------------ */
+/*  Colis                                                              */
+/* ------------------------------------------------------------------ */
+
 /**
- * Les colis annoncés par les clients depuis leur espace.
+ * Les colis vivent en base, pas dans le navigateur.
  *
- * Ils naissent au statut « À recevoir » et vivent en base, pas dans le jeu
- * local du Dashboard. Sans ce rapatriement, l'agent qui doit les
- * réceptionner ne les verrait nulle part.
+ * C'est ce qui fait que deux agents au même comptoir voient la même liste,
+ * qu'un colis enregistré sur le téléphone apparaît ici, et qu'une saisie ne
+ * disparaît pas avec l'onglet qui l'a créée.
  */
 export const parcelsApi = {
+  /** Liste paginée. L'API joint ses compteurs à la page. */
+  async list(params = {}) {
+    const payload = await api.get('colis', {
+      search: params.search,
+      statut: params.status,
+      mode: params.mode,
+      agence: params.agencyId,
+      paiement: params.payment,
+      expedition: params.shipmentId,
+      sort: params.sort,
+      page: params.page ?? 1,
+      per_page: params.perPage ?? 100,
+    })
+
+    return {
+      parcels: payload.data ?? [],
+      pagination: payload.meta?.pagination ?? null,
+      stats: payload.meta?.stats ?? null,
+    }
+  },
+
+  /** Les colis annoncés par les clients, que l'agent doit réceptionner. */
   async awaiting() {
     const payload = await api.get('colis', { statut: 'awaiting', per_page: 100 })
     return payload.data ?? []
+  },
+
+  async find(id) {
+    const payload = await api.get(`colis/${id}`)
+    return payload.data ?? null
+  },
+
+  async create(input) {
+    const payload = await api.post('colis', toParcelPayload(input))
+    return payload.data ?? null
+  },
+
+  /**
+   * Modifie un colis.
+   *
+   * Seuls les champs présents dans `input` partent. L'API n'écrit que ce
+   * qu'elle reçoit : un formulaire qui ne touche pas au volume ne risque
+   * donc pas de le remettre à zéro en chemin, ni de faire repartir la
+   * tarification sans raison.
+   */
+  async update(id, input) {
+    const payload = await api.patch(`colis/${id}`, toParcelPayload(input))
+    return payload.data ?? null
+  },
+
+  /**
+   * Pose une étape sur le colis.
+   *
+   * `collectedBy` n'a de sens qu'au retrait : c'est la personne qui EMPORTE
+   * le colis, pas l'agent qui enregistre le geste. Confondre les deux
+   * rendrait la trace inutile le jour où l'on cherche à qui la marchandise
+   * a été remise.
+   */
+  async setStatus(id, { status, date, note, collectedBy, viaScan, viaBatch } = {}) {
+    const payload = await api.patch(`colis/${id}/statut`, {
+      statut: status,
+      date: date ?? '',
+      note: note ?? '',
+      retire_par: collectedBy ?? '',
+      scan: Boolean(viaScan),
+      lot: Boolean(viaBatch),
+    })
+    return payload.data ?? null
+  },
+
+  /** Encaissement. Le serveur recalcule solde et statut de règlement. */
+  async addPayment(id, { amount, method, reference, note } = {}) {
+    const payload = await api.post(`colis/${id}/paiement`, {
+      montant: amount,
+      moyen: method,
+      reference: reference ?? '',
+      note: note ?? '',
+    })
+    return payload.data ?? null
+  },
+
+  /**
+   * Remise, prix imposé, tarif négocié.
+   *
+   * Les trois leviers passent par le même point d'entrée parce qu'ils
+   * produisent une seule et même chose : une nouvelle tarification, motivée.
+   * Un champ absent laisse la valeur en place — vider le tarif négocié
+   * demande de l'envoyer explicitement vide.
+   */
+  async setPricing(id, { reason, discountPercent, manualTotal, unitRate } = {}) {
+    const body = { motif: reason }
+
+    if (discountPercent !== undefined) body.remise = discountPercent
+    if (manualTotal !== undefined) body.prix_force = manualTotal
+    if (unitRate !== undefined) body.tarif_unitaire = unitRate === null ? '' : unitRate
+
+    const payload = await api.patch(`colis/${id}/tarification`, body)
+    return payload.data ?? null
+  },
+
+  /** Traitement par lot : la même étape posée sur plusieurs colis. */
+  async batch(ids, { status, note } = {}) {
+    const payload = await api.post('colis/lot', {
+      colis: ids,
+      statut: status,
+      note: note ?? '',
+    })
+
+    return {
+      applied: payload.data?.appliques ?? [],
+      refused: payload.data?.refuses ?? [],
+      message: payload.message ?? '',
+    }
+  },
+
+  /**
+   * Attribue le même conteneur à plusieurs colis d'un coup.
+   *
+   * Un colis hors périmètre n'interrompt pas les autres : il revient dans
+   * `refuses`. Un empotage à moitié fait est plus utile qu'un empotage
+   * annulé pour une ligne fautive.
+   */
+  async assignContainer(ids, input) {
+    const payload = await api.post('colis/conteneur', {
+      colis: ids,
+      armateur: input.carrier,
+      conteneur: input.containerNumber,
+      etd: input.etd ?? '',
+    })
+
+    return {
+      applied: payload.data?.appliques ?? [],
+      refused: payload.data?.refuses ?? [],
+      container: payload.data?.conteneur ?? '',
+      message: payload.message ?? '',
+    }
+  },
+
+  /**
+   * Retire un colis de l'exploitation.
+   *
+   * Le motif voyage en paramètre d'URL et non dans un corps : une requête
+   * DELETE porteuse d'un corps est mal relayée par certains serveurs
+   * mutualisés, et le motif se perdrait en route — or c'est précisément lui
+   * qu'on relira six mois plus tard pour comprendre.
+   */
+  async remove(id, reason) {
+    const payload = await api.del(`colis/${id}`, { motif: reason ?? '' })
+    return payload.data ?? null
+  },
+}
+
+/**
+ * Colis du Dashboard → charge utile de l'API.
+ *
+ * Une propriété absente de l'objet reçu reste absente de l'envoi : c'est ce
+ * qui distingue « ne touche pas à ce champ » de « vide ce champ », deux
+ * intentions qu'un `undefined` transformé en `null` confondrait.
+ */
+function toParcelPayload(input) {
+  const champs = [
+    'productName',
+    'description',
+    'quantity',
+    'declaredCost',
+    'photos',
+    'senderName',
+    'recipient',
+    'originAgencyId',
+    'destinationAgencyId',
+    'destinationCity',
+    'transferFee',
+    'transferNote',
+    'carrier',
+    'containerNumber',
+    'etd',
+    'mode',
+    'cbm',
+    'weightKg',
+    'preparationSkipped',
+    'shipmentId',
+  ]
+
+  const payload = {}
+  for (const champ of champs) {
+    if (input[champ] !== undefined) payload[champ] = input[champ]
+  }
+
+  // Les photos voyagent en adresses, jamais en images : le champ accepte
+  // les deux formes ({ url } ou la chaîne nue) et n'envoie que l'adresse.
+  if (Array.isArray(payload.photos)) {
+    payload.photos = payload.photos
+      .map((photo) => (typeof photo === 'string' ? photo : photo?.url))
+      .filter(Boolean)
+  }
+
+  return payload
+}
+
+/* ------------------------------------------------------------------ */
+/*  Expéditions                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Les conteneurs.
+ *
+ * Une expédition commande ses colis : la faire partir ou arriver fait
+ * partir ou arriver les quarante cartons qu'elle transporte. Le serveur
+ * s'en charge en une requête — voir `setStatus` — parce que quarante
+ * allers-retours prendraient une minute et laisseraient le conteneur à
+ * moitié avancé si la connexion lâche en chemin.
+ */
+export const shipmentsApi = {
+  /**
+   * Liste des expéditions.
+   *
+   * `open: true` ne rend que les conteneurs pas encore partis : c'est ce
+   * que propose le formulaire d'enregistrement d'un colis. Dérouler
+   * l'historique complet pour trouver celui qu'on charge aujourd'hui serait
+   * une corvée qui grandit chaque mois.
+   */
+  async list({ open = false, status = '', search = '' } = {}) {
+    const payload = await api.get('expeditions', {
+      ouvertes: open ? 1 : undefined,
+      statut: status || undefined,
+      search: search || undefined,
+    })
+    return payload.data ?? []
+  },
+
+  async find(id) {
+    const payload = await api.get(`expeditions/${id}`)
+    return payload.data ?? null
+  },
+
+  async create(input) {
+    const payload = await api.post('expeditions', toShipmentPayload(input))
+    return payload.data ?? null
+  },
+
+  async update(id, input) {
+    const payload = await api.patch(`expeditions/${id}`, toShipmentPayload(input))
+    return payload.data ?? null
+  },
+
+  /**
+   * Supprime une expédition.
+   *
+   * Le serveur refuse dès qu'un colis y est rattaché : effacer le conteneur
+   * laisserait ces colis pointer vers un identifiant qui ne désigne plus
+   * rien. Son message dit combien de colis détacher d'abord.
+   */
+  async remove(id) {
+    const payload = await api.del(`expeditions/${id}`)
+    return payload.data ?? null
+  },
+
+  /**
+   * Pose une étape sur l'expédition, et sur tous ses colis.
+   *
+   * « Retiré » fait exception et ne descend pas : un conteneur arrivé n'est
+   * pas un conteneur vidé, et les clients viennent chercher leur carton
+   * l'un après l'autre.
+   */
+  async setStatus(id, { status, date } = {}) {
+    const payload = await api.patch(`expeditions/${id}/statut`, {
+      statut: status,
+      date: date ?? '',
+    })
+
+    return {
+      shipment: payload.data?.shipment ?? null,
+      applied: payload.data?.appliques ?? [],
+      refused: payload.data?.refuses ?? [],
+      message: payload.message ?? '',
+    }
+  },
+}
+
+/** Expédition du Dashboard → charge utile de l'API. */
+function toShipmentPayload(input) {
+  const champs = [
+    'blNumber',
+    'containerNumber',
+    'carrier',
+    'vessel',
+    'mode',
+    'originAgencyId',
+    'destinationAgencyId',
+    'loadingDate',
+    'etd',
+    'eta',
+  ]
+
+  const payload = {}
+  for (const champ of champs) {
+    if (input[champ] !== undefined) payload[champ] = input[champ]
+  }
+
+  return payload
+}
+
+/* ------------------------------------------------------------------ */
+/*  Annuaire des destinataires                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Retrouve un destinataire par son numéro de téléphone.
+ *
+ * L'agent au comptoir a un numéro dicté à voix haute, pas un nom
+ * orthographié. Le serveur compare les numéros réduits à leurs chiffres,
+ * indicatif retiré, pour que « +225 07 01 03 40 » et « 07010340 » désignent
+ * le même abonné.
+ */
+export const clientsApi = {
+  async search(query) {
+    const payload = await api.get('clients', { q: query ?? '' })
+    return payload.data ?? []
+  },
+
+  async create(input) {
+    const payload = await api.post('clients', {
+      nom: input.lastName ?? '',
+      prenom: input.firstName ?? '',
+      telephone: input.phone ?? '',
+      email: input.email ?? '',
+      ville: input.city ?? '',
+      pays: input.country ?? '',
+    })
+    return payload.data ?? null
+  },
+}
+
+/* ------------------------------------------------------------------ */
+/*  Comptes clients                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Les clients qui se sont inscrits sur l'application.
+ *
+ * À ne pas confondre avec `clientsApi`, juste au-dessus : celui-là sert
+ * l'ANNUAIRE du comptoir — « à quel nom correspond ce numéro », consulté
+ * cent fois par jour au moment d'enregistrer un colis. Celui-ci répond à
+ * une question commerciale — qui s'est inscrit, qui revient, qui doit de
+ * l'argent — et il est consulté une fois le matin.
+ *
+ * Deux questions différentes, deux points d'entrée, deux formes de réponse.
+ * Les fondre en un seul aurait fait un objet qui répond mal aux deux.
+ */
+export const clientAccountsApi = {
+  async list(filters = {}) {
+    const payload = await api.get('clients/comptes', {
+      recherche: filters.query ?? '',
+      statut: filters.status ?? '',
+      tri: filters.sort ?? 'recent',
+      // Le « jamais connecté » est un filtre à part : c'est la liste des
+      // gens qu'on veut rappeler, pas un tri.
+      jamais: filters.neverLoggedIn ? '1' : '',
+    })
+
+    return { rows: payload.data ?? [], summary: payload.meta ?? {} }
+  },
+}
+
+/* ------------------------------------------------------------------ */
+/*  Réclamations                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * La file des réclamations et son traitement.
+ *
+ * Le dépôt se fait depuis l'application du client ; le Dashboard ne fait
+ * que lire et répondre — d'où l'absence de `create` ici. Un agent qui
+ * saisirait une réclamation à la place du client écrirait ses propres mots
+ * dans la bouche de quelqu'un d'autre, et c'est exactement ce qu'une
+ * réclamation écrite doit éviter.
+ */
+export const claimsApi = {
+  async list(filters = {}) {
+    const payload = await api.get('reclamations', {
+      statut: filters.status ?? '',
+      sujet: filters.subject ?? '',
+      recherche: filters.query ?? '',
+    })
+
+    return { rows: payload.data ?? [], meta: payload.meta ?? {} }
+  },
+
+  async find(id) {
+    const payload = await api.get(`reclamations/${id}`)
+    return payload.data ?? null
+  },
+
+  /** Répondre, changer l'état, ou les deux — le serveur exige l'un des deux. */
+  async update(id, input) {
+    const payload = await api.patch(`reclamations/${id}`, {
+      reponse: input.response ?? '',
+      statut: input.status ?? '',
+    })
+    return payload.data ?? null
+  },
+}
+
+/* ------------------------------------------------------------------ */
+/*  Photos                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Dépose les photos sur le serveur et rend leurs adresses.
+ *
+ * Ce sont ces adresses que le colis stocke. Une `data:` URL — l'image
+ * entière encodée dans la fiche — alourdissait chaque lecture de la liste du
+ * poids de toutes les photos, y compris quand personne ne les regarde.
+ */
+export const uploadApi = {
+  async photos(files) {
+    const form = new FormData()
+    for (const file of files) form.append('photos[]', file, file.name)
+
+    const payload = await api.upload('fichiers', form)
+    return payload.data?.photos ?? []
+  },
+}
+
+/* ------------------------------------------------------------------ */
+/*  Barème                                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Le barème est en base, pas dans le navigateur.
+ *
+ * Un tarif au mètre cube saisi sur un poste doit s'appliquer au colis
+ * enregistré sur le poste d'à côté, et sur le téléphone de l'agent. Le garder
+ * en local aurait donné autant de barèmes que de navigateurs.
+ */
+export const tariffsApi = {
+  async current() {
+    const payload = await api.get('tarifs')
+    return payload.data ?? null
+  },
+
+  async save(input) {
+    const payload = await api.put('tarifs', {
+      seaPerCbm: input.seaPerCbm,
+      groupagePerCbm: input.groupagePerCbm,
+      airPerKg: input.airPerKg,
+      globalDiscountPercent: input.globalDiscountPercent,
+      currency: input.currency,
+    })
+    return payload.data ?? null
   },
 }

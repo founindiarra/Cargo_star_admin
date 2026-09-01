@@ -1,0 +1,9 @@
+# Les points d'entrée de l'application Mobile. Ils doivent rester
+# accessibles : ce fichier ne fait que rappeler l'en-tête Authorization,
+# au cas où celui du dossier parent ne serait pas lu.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+Options -Indexes

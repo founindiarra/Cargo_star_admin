@@ -3,12 +3,17 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 
-import BrandMark from './BrandMark.vue'
+import logoUrl from '@/assets/cargo-star-logo.png'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
 /**
  * Navigation principale.
+ *
+ * Même langage visuel que l'écran de connexion : dégradé bleu marine
+ * constant dans les deux thèmes, logo réel, accent doré. La barre latérale
+ * est la seule surface de l'application qui reste bleue quel que soit le
+ * thème — c'est ce qui ancre la marque pendant qu'on travaille.
  *
  * Les entrées qu'un rôle n'a pas le droit d'ouvrir ne sont pas affichées
  * grisées : elles disparaissent. Un menu qui montre des portes fermées
@@ -32,21 +37,6 @@ const SECTIONS = [
         name: 'parcels',
         labelKey: 'nav.parcels',
         icon: 'M4 8h16v12H4V8Zm0 0 2-4h12l2 4M9 12h6',
-      },
-      {
-        name: 'packing',
-        labelKey: 'nav.packing',
-        icon: 'M4 5h16M4 10h16M4 15h16M4 20h10',
-      },
-      {
-        name: 'scan',
-        labelKey: 'nav.scan',
-        icon: 'M4 9V6a2 2 0 0 1 2-2h3M15 4h3a2 2 0 0 1 2 2v3M20 15v3a2 2 0 0 1-2 2h-3M9 20H6a2 2 0 0 1-2-2v-3M7 12h10',
-      },
-      {
-        name: 'tracking',
-        labelKey: 'nav.tracking',
-        icon: 'M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11Zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
       },
       {
         name: 'shipments',
@@ -97,6 +87,20 @@ const SECTIONS = [
         name: 'agencies',
         labelKey: 'nav.agencies',
         icon: 'M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11Zm0-8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
+      },
+      {
+        // Les clients avant le personnel : ce sont eux qu'on regarde le
+        // matin, et le personnel qu'on administre une fois par mois.
+        name: 'clients',
+        labelKey: 'nav.clients',
+        permission: 'user.view',
+        icon: 'M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm12 10v-2a4 4 0 0 0-3-3.87',
+      },
+      {
+        name: 'claims',
+        labelKey: 'nav.claims',
+        permission: 'claim.view',
+        icon: 'M12 9v4m0 4h.01M10.3 3.9 2.5 17a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z',
       },
       {
         name: 'users',
@@ -170,50 +174,42 @@ function isActive(item) {
   <!-- Voile d'arrière-plan sur mobile -->
   <div
     v-if="ui.sidebarOpen"
-    class="fixed inset-0 z-30 bg-navy-950/50 lg:hidden"
+    class="fixed inset-0 z-30 bg-navy-950/60 lg:hidden"
     @click="ui.closeSidebar()"
     aria-hidden="true" />
 
   <aside
-    class="fixed inset-y-0 left-0 z-40 flex w-64 flex-col transition-transform duration-200 lg:translate-x-0"
-    :class="ui.sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
-    :style="{ background: 'var(--nav-bg)' }">
-    <div class="flex items-center gap-3 px-4 py-5">
-      <BrandMark :size="38" inverse />
-      <div class="min-w-0">
-        <p class="truncate text-sm font-extrabold tracking-wide text-white">CARGO STAR</p>
-        <p class="truncate text-[11px]" :style="{ color: 'var(--nav-text)' }">
-          {{ t('app.backoffice') }}
-        </p>
-      </div>
-    </div>
+    class="cs-rail"
+    :class="ui.sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'">
+    <!-- Marque -->
+    <RouterLink :to="{ name: 'dashboard' }" class="cs-brand" @click="ui.closeSidebar()">
+      <img :src="logoUrl" width="512" height="512" class="cs-logo" alt="" />
+      <span class="min-w-0">
+        <span class="cs-name">CARGO STAR</span>
+        <span class="cs-role">{{ t('app.backoffice') }}</span>
+      </span>
+    </RouterLink>
 
-    <nav class="flex-1 overflow-y-auto px-3 pb-4">
-      <div v-for="section in sections" :key="section.titleKey" class="mb-5">
-        <p
-          class="px-2 pb-2 text-[10px] font-bold uppercase tracking-[0.12em]"
-          :style="{ color: 'var(--nav-text)', opacity: 0.65 }">
-          {{ t(section.titleKey) }}
-        </p>
+    <nav class="cs-nav">
+      <div v-for="section in sections" :key="section.titleKey" class="cs-section">
+        <p class="cs-section-title">{{ t(section.titleKey) }}</p>
 
-        <ul class="space-y-0.5">
+        <ul>
           <li v-for="item in section.items" :key="item.key ?? item.name">
             <RouterLink
               :to="{ name: item.name, query: item.query }"
-              class="flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors"
-              :style="{
-                background: isActive(item) ? 'var(--nav-active-bg)' : 'transparent',
-                color: isActive(item) ? 'var(--nav-text-active)' : 'var(--nav-text)',
-              }"
+              class="cs-item"
+              :class="{ 'cs-item--on': isActive(item) }"
               @click="ui.closeSidebar()">
-              <!-- Le trait rouge marque la page courante : la charte veut le
-                   rouge sur les accents, pas sur les grandes surfaces. -->
-              <span
-                class="h-5 w-0.5 shrink-0 rounded-full transition-colors"
-                :style="{ background: isActive(item) ? '#DC2626' : 'transparent' }"
-                aria-hidden="true" />
+              <!--
+                Le repère de page courante est doré, pas rouge. Le rouge de
+                la charte signale un retard, un impayé, une suppression :
+                s'il sert aussi à dire « vous êtes ici », il ne veut plus
+                rien dire. Le doré vient du logo et ne porte aucun état.
+              -->
+              <span class="cs-mark" aria-hidden="true" />
 
-              <svg class="size-[18px] shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <svg class="cs-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <path
                   :d="item.icon"
                   stroke="currentColor"
@@ -229,9 +225,166 @@ function isActive(item) {
       </div>
     </nav>
 
-    <div class="px-4 pb-4 text-[10px]" :style="{ color: 'var(--nav-text)', opacity: 0.6 }">
-      <p>{{ t('app.tagline') }}</p>
-      <p class="mt-0.5">v1.0 · {{ t('auth.demoNotice') }}</p>
-    </div>
+    <p class="cs-foot">{{ t('app.tagline') }}</p>
   </aside>
 </template>
+
+<style scoped>
+.cs-rail {
+  --cs-gold: #f5b301;
+
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: 16rem;
+  transition: transform 0.2s ease;
+  /* Le même dégradé que l'écran de connexion, redressé à la verticale.
+     Il ne suit pas le thème : la barre latérale est le repère de marque,
+     elle reste bleu marine que l'écran soit clair ou sombre. */
+  background: linear-gradient(180deg, #1e3a8a 0%, #182c6f 45%, #101d4d 100%);
+}
+
+/* --------------------------------- Marque ------------------------------- */
+
+.cs-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.125rem 1rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+}
+
+.cs-logo {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  /* Même arrondi qu'à la connexion : sans lui, le coin franc du fichier
+     se voit sur le dégradé. */
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.12),
+    0 6px 16px rgb(4 10 32 / 0.5);
+}
+
+.cs-name {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #fff;
+}
+
+.cs-role {
+  display: block;
+  margin-top: 1px;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--cs-gold);
+}
+
+/* ------------------------------- Navigation ----------------------------- */
+
+.cs-nav {
+  flex: 1;
+  overflow-y: auto;
+  /* Une marge basse généreuse : sans elle, la dernière entrée du menu
+     se coupe net contre le pied et donne l'impression d'un écran tronqué
+     plutôt que d'une liste qui défile. */
+  padding: 0.875rem 0.625rem 1.5rem;
+}
+
+.cs-section + .cs-section {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+}
+
+.cs-section-title {
+  padding: 0 0.625rem 0.5rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgb(255 255 255 / 0.42);
+}
+
+.cs-item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  /* 42 px : une entrée de menu se clique aussi au doigt sur la tablette
+     de l'entrepôt, pas seulement à la souris. */
+  height: 42px;
+  padding-right: 0.75rem;
+  border-radius: 10px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: rgb(255 255 255 / 0.74);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.cs-item:hover {
+  background: rgb(255 255 255 / 0.07);
+  color: #fff;
+}
+
+.cs-mark {
+  width: 3px;
+  height: 20px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.cs-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.cs-item--on {
+  background: rgb(255 255 255 / 0.13);
+  color: #fff;
+  font-weight: 600;
+}
+
+.cs-item--on .cs-mark {
+  background: var(--cs-gold);
+}
+
+/* ---------------------------------- Pied -------------------------------- */
+
+.cs-foot {
+  padding: 0.875rem 1rem 1.125rem;
+  border-top: 1px solid rgb(255 255 255 / 0.07);
+  font-size: 0.5625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  /* 55 % de blanc : en dessous, la ligne passe sous le seuil de contraste
+     sur le bas du dégradé. */
+  color: rgb(255 255 255 / 0.55);
+}
+
+/* La barre de défilement du menu ne doit pas trancher sur le bleu. */
+.cs-nav::-webkit-scrollbar {
+  width: 6px;
+}
+.cs-nav::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.16);
+  border-radius: 3px;
+  border: 0;
+}
+.cs-nav::-webkit-scrollbar-track {
+  background: transparent;
+}
+</style>

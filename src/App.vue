@@ -36,10 +36,10 @@ watch(
 
     users.load()
 
-    // Les colis annoncés par les clients : ils vivent en base et non dans
-    // le jeu local, et l'agent qui doit les réceptionner ne les verrait
-    // nulle part sans ce chargement.
-    parcels.loadAwaiting()
+    // Les colis vivent en base, pas dans l'onglet : sans ce chargement, le
+    // Dashboard s'ouvrirait vide à chaque connexion, et deux agents au même
+    // comptoir ne verraient pas la même chose. Le barème vient avec eux.
+    parcels.load()
   },
   { immediate: true },
 )

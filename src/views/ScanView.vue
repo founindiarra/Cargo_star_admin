@@ -211,7 +211,7 @@ const history = computed(() => store.recentSearches)
             v-model="manual"
             type="search"
             placeholder="CS-2026-8F3K2Q"
-            class="h-10 w-full rounded-lg border bg-[var(--surface-1)] px-3 font-mono text-sm uppercase text-[var(--text-primary)] placeholder:font-sans placeholder:normal-case placeholder:text-[var(--text-muted)]"
+            class="h-11 w-full rounded-xl border bg-[var(--surface-1)] px-3 font-mono text-sm uppercase text-[var(--text-primary)] placeholder:font-sans placeholder:normal-case placeholder:text-[var(--text-muted)]"
             :style="{ borderColor: 'var(--border-strong)' }" />
           <BaseButton variant="primary" size="md" type="submit">{{ t('common.search') }}</BaseButton>
         </form>

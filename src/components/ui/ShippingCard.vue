@@ -226,6 +226,17 @@ function openTracking() {
           </dd>
         </div>
 
+        <!-- Départ prévu, avant l'arrivée prévue : c'est l'ordre du
+             voyage, et l'ordre dans lequel le client pose ses questions. -->
+        <div>
+          <dt class="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
+            {{ t('shipping.etd') }}
+          </dt>
+          <dd class="text-sm font-semibold text-[var(--text-primary)]">
+            {{ shipping?.etd ? formatDate(shipping.etd, locale) : '—' }}
+          </dd>
+        </div>
+
         <div>
           <dt class="text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
             {{ t('shipping.eta') }}
